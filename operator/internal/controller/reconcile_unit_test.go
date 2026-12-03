@@ -7,16 +7,19 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1alpha1 "github.com/zjleblanc/open-flake/operator/api/v1alpha1"
 )
@@ -393,5 +396,31 @@ func TestPostgresFSGroupPolicyProtectsDataPermissions(t *testing.T) {
 	sc := get(t, c, &appsv1.StatefulSet{}, "of-postgres").Spec.Template.Spec.SecurityContext
 	if sc.FSGroupChangePolicy == nil || *sc.FSGroupChangePolicy != corev1.FSGroupChangeOnRootMismatch {
 		t.Errorf("fsGroupChangePolicy = %v, want OnRootMismatch", sc.FSGroupChangePolicy)
+	}
+}
+
+func TestConflictRequeuesWithoutMarkingFailure(t *testing.T) {
+	r, c := newReconciler(t, false, newOF(nil))
+	// Every StatefulSet create loses a race, as when two writers collide.
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok {
+				return apierrors.NewConflict(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, obj.GetName(), nil)
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+
+	res, err := r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: types.NamespacedName{Name: "of", Namespace: "ns"}})
+	if err != nil {
+		t.Fatalf("a conflict must not be returned as an error: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Error("a conflict must requeue")
+	}
+	got := get(t, c, &v1alpha1.OpenFlake{}, "of")
+	if cond := meta.FindStatusCondition(got.Status.Conditions, CondReconciled); cond != nil && cond.Status == metav1.ConditionFalse {
+		t.Errorf("Reconciled must not flip to False on a conflict: %+v", cond)
 	}
 }

@@ -360,10 +360,12 @@ spec:
 			}, 10*time.Minute, 10*time.Second).Should(Succeed())
 
 			By("checking the ServiceNow-compatible API path reaches the backend (401 = auth required)")
-			out, err := curlFromCluster(ofNamespace, "-s", "-o", "/dev/null", "-w", "%{http_code}",
-				frontendURL+"/api/now/table/incident")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(out).To(ContainSubstring("401"))
+			Eventually(func(g Gomega) {
+				out, err := curlFromCluster(ofNamespace, "-s", "-o", "/dev/null", "-w", "%{http_code}",
+					frontendURL+"/api/now/table/incident")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(out)).To(Equal("401"))
+			}, 2*time.Minute, 5*time.Second).Should(Succeed())
 
 			By("expecting Available=True on the resource")
 			Eventually(func(g Gomega) {
@@ -379,6 +381,10 @@ spec:
 
 // curlFromCluster runs curl in a short-lived pod that satisfies the restricted
 // Pod Security Standard and returns its output.
+//
+// The pod is created, polled to completion and read with `kubectl logs` rather
+// than run with `kubectl run -i --rm`: attaching to a pod that finishes quickly
+// can lose its stdout, which made fast checks look empty.
 func curlFromCluster(ns string, curlArgs ...string) (string, error) {
 	name := fmt.Sprintf("curl-%d", time.Now().UnixNano())
 	overrides := `{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000,` +
@@ -386,9 +392,31 @@ func curlFromCluster(ns string, curlArgs ...string) (string, error) {
 		`"image":"curlimages/curl:latest","command":["curl"],"args":%s,` +
 		`"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}`
 	args, _ := json.Marshal(curlArgs)
-	return utils.Run(exec.Command("kubectl", "run", name, "--rm", "-i", "--restart=Never",
+
+	if _, err := utils.Run(exec.Command("kubectl", "run", name, "--restart=Never",
 		"--namespace", ns, "--image=curlimages/curl:latest",
-		"--overrides", fmt.Sprintf(overrides, args)))
+		"--overrides", fmt.Sprintf(overrides, args))); err != nil {
+		return "", err
+	}
+	defer func() {
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "pod", name, "--namespace", ns,
+			"--ignore-not-found", "--wait=false"))
+	}()
+
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		phase, err := utils.Run(exec.Command("kubectl", "get", "pod", name, "--namespace", ns,
+			"-o", "jsonpath={.status.phase}"))
+		if phase = strings.TrimSpace(phase); err == nil && (phase == "Succeeded" || phase == "Failed") {
+			logs, logErr := utils.Run(exec.Command("kubectl", "logs", name, "--namespace", ns))
+			if phase == "Failed" {
+				return logs, fmt.Errorf("curl pod failed: %s", logs)
+			}
+			return logs, logErr
+		}
+		time.Sleep(time.Second)
+	}
+	return "", fmt.Errorf("timed out waiting for curl pod %s", name)
 }
 
 // serviceAccountToken returns a token for the specified service account in the given namespace.

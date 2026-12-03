@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -107,6 +108,13 @@ func (r *OpenFlakeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	for _, s := range steps {
 		if err := s.fn(ctx, of); err != nil {
+			// A conflict means another writer (often our own previous update) changed
+			// the object first. It is routine optimistic concurrency, not a failure:
+			// retry without flipping the Reconciled condition.
+			if apierrors.IsConflict(err) {
+				log.V(1).Info("conflict, requeueing", "step", s.name)
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
 			setCond(of, CondReconciled, metav1.ConditionFalse, "ReconcileError",
 				fmt.Sprintf("%s: %v", s.name, err))
 			if perr := r.patchStatus(ctx, of, orig); perr != nil {
