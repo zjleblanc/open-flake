@@ -13,7 +13,7 @@ The operator targets vanilla Kubernetes first and OpenShift second (ADR 0007). M
 |-------|-------------|------|
 | Unit and `envtest` | In-process API server | Every PR (CI) |
 | e2e on vanilla Kubernetes | `kind` | Every PR touching `operator/**` or `deploy/**`; nightly against `latest` images |
-| e2e on OpenShift | CRC/MicroShift (local), OCP (shared) | Manual before each operator release, following a checklist in `docs/operator.md`; results noted in the release PR |
+| e2e on OpenShift | CRC/MicroShift (local), OCP (shared) | Manual before each operator release, following the release checklist in `operator/docs/operator.md`; results noted in the release PR |
 
 OpenShift-specific behaviour (Route creation, `restricted-v2` SCC admission) is covered by unit tests with a fake discovery client in CI, and verified for real on CRC/OCP manually.
 
