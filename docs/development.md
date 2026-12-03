@@ -36,6 +36,9 @@ Every commit runs the local quality pipeline via [pre-commit](https://pre-commit
 | ESLint, Prettier, TypeScript (`tsc`) | `frontend/` |
 | shellcheck | `scripts/` |
 | gitleaks | Staged changes (secret scanning) |
+| Conventional Commits (`bug`, `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`) | Commit message |
+
+Re-run `make setup` (or `pre-commit install`) after pulling this change so Git installs the `commit-msg` hook.
 
 Useful Make targets:
 

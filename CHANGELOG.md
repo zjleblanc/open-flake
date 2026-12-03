@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 2026-12-03 — Enforce Conventional Commits on commit messages
+
+### Added
+- Pre-commit now runs a `commit-msg` hook (`compilerla/conventional-pre-commit`) that requires Conventional Commits prefixes, including `bug` for bugfixes alongside the usual `feat`/`fix`/etc. types. `make setup` / `pre-commit install` installs both the file hooks and the commit-msg hook; re-run after pulling so Git picks up the new hook.
+
 ## 2026-09-30 — Fix journal field HTML rendering; document journal field formatting
 
 ### Fixed
