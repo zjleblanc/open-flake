@@ -14,3 +14,4 @@ Format: Status, Context, Decision, Consequences. Copy `0000-template.md`.
 | [0006](0006-managed-postgres-statefulset.md) | Operator-managed Postgres as a simple StatefulSet | Accepted |
 | [0007](0007-platform-agnostic-openshift.md) | Kubernetes-agnostic with runtime OpenShift detection | Accepted |
 | [0008](0008-testing-strategy.md) | Testing strategy across Kubernetes and OpenShift | Accepted |
+| [0009](0009-service-naming-and-backend-host.md) | Per-instance resource names and an explicit nginx backend host | Accepted |

@@ -1,9 +1,8 @@
+# Minimal OpenFlake: managed Postgres, generated credentials, ClusterIP only.
 apiVersion: openflake.io/v1alpha1
 kind: OpenFlake
 metadata:
-  labels:
-    app.kubernetes.io/name: openflake-operator
-    app.kubernetes.io/managed-by: kustomize
   name: openflake-sample
 spec:
-  # TODO(user): Add fields here
+  # Release tag from https://quay.io/repository/zleblanc/openflake-backend
+  version: v1.0.0

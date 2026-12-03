@@ -1,0 +1,14 @@
+# Multiple backend replicas need shared attachment storage (RWX or an existing claim).
+apiVersion: openflake.io/v1alpha1
+kind: OpenFlake
+metadata:
+  name: openflake
+spec:
+  version: v1.0.0
+  backend:
+    replicas: 3
+  frontend:
+    replicas: 2
+  attachments:
+    accessMode: ReadWriteMany
+    storageClassName: nfs-client

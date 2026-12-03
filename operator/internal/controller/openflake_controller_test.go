@@ -21,7 +21,9 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -54,7 +56,7 @@ var _ = Describe("OpenFlake Controller", func() {
 						Name:      resourceName,
 						Namespace: resourceNamespace,
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: openflakeiov1alpha1.OpenFlakeSpec{Version: "v0.0.0-test"},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}
@@ -80,8 +82,21 @@ var _ = Describe("OpenFlake Controller", func() {
 				NamespacedName: typeNamespacedName,
 			})
 			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
+
+			By("creating the managed workloads, owned by the OpenFlake")
+			for _, name := range []string{resourceName + "-backend", resourceName + "-frontend"} {
+				dep := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: resourceNamespace}, dep)).To(Succeed())
+				Expect(dep.OwnerReferences).To(HaveLen(1))
+			}
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name: resourceName + "-postgres", Namespace: resourceNamespace}, sts)).To(Succeed())
+
+			By("reporting Reconciled=True and Available=False (no pods run under envtest)")
+			Expect(k8sClient.Get(ctx, typeNamespacedName, openflake)).To(Succeed())
+			Expect(meta.IsStatusConditionTrue(openflake.Status.Conditions, CondReconciled)).To(BeTrue())
+			Expect(meta.IsStatusConditionTrue(openflake.Status.Conditions, CondAvailable)).To(BeFalse())
 		})
 	})
 })
