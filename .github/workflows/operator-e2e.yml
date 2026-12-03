@@ -45,7 +45,24 @@ jobs:
       - name: Verify kind installation
         run: kind version
 
+      - name: Create kind cluster
+        run: make setup-test-e2e
+
+      # The released images may predate changes the operator depends on
+      # (e.g. OPENFLAKE_BACKEND_HOST), so test the images built from this commit.
+      - name: Build and load OpenFlake images into kind
+        working-directory: .
+        run: |
+          docker build -f deploy/Containerfile.backend -t openflake-backend:e2e .
+          docker build -f deploy/Containerfile.frontend -t openflake-frontend:e2e .
+          kind load docker-image openflake-backend:e2e openflake-frontend:e2e \
+            --name openflake-operator-test-e2e
+
       - name: Running Test e2e
+        env:
+          OPENFLAKE_E2E_BACKEND_IMAGE: openflake-backend:e2e
+          OPENFLAKE_E2E_FRONTEND_IMAGE: openflake-frontend:e2e
+          CERT_MANAGER_INSTALL_SKIP: "true"
         run: |
           go mod tidy
           make test-e2e

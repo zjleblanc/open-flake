@@ -47,6 +47,13 @@ type OpenFlakeSpec struct {
 	// +optional
 	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 
+	// secretKeySecretRef references a Secret key holding the backend SECRET_KEY
+	// (token signing). When unset a random value is generated into
+	// <name>-credentials on first reconcile and never rotated. Changing it
+	// invalidates issued tokens.
+	// +optional
+	SecretKeySecretRef *corev1.SecretKeySelector `json:"secretKeySecretRef,omitempty"`
+
 	// backend configures the FastAPI backend.
 	// +optional
 	Backend BackendSpec `json:"backend,omitzero"`
@@ -114,12 +121,41 @@ type FrontendSpec struct {
 	ComponentSpec `json:",inline"`
 }
 
+// DatabaseFlavor selects which PostgreSQL container image contract is used.
+// +kubebuilder:validation:Enum=Upstream;SCLorg
+type DatabaseFlavor string
+
+const (
+	// DatabaseFlavorUpstream is the Docker Hub "postgres" image (POSTGRES_* env,
+	// data in /var/lib/postgresql/data). Needs a fixed UID, so it is the default
+	// on Kubernetes but not on OpenShift.
+	DatabaseFlavorUpstream DatabaseFlavor = "Upstream"
+	// DatabaseFlavorSCLorg is the sclorg/Red Hat PostgreSQL image (POSTGRESQL_*
+	// env, data in /var/lib/pgsql/data). Runs as any UID in group 0, so it is the
+	// default on OpenShift.
+	DatabaseFlavorSCLorg DatabaseFlavor = "SCLorg"
+)
+
 // DatabaseSpec configures the managed PostgreSQL StatefulSet.
 type DatabaseSpec struct {
-	// image is the PostgreSQL image.
-	// +kubebuilder:default="docker.io/library/postgres:16-alpine"
+	// flavor selects the image contract: Upstream (postgres:16-alpine) or SCLorg
+	// (quay.io/sclorg/postgresql-16-c9s). Defaults to SCLorg on OpenShift and
+	// Upstream elsewhere. Set it when overriding image with the other kind.
+	// +optional
+	Flavor DatabaseFlavor `json:"flavor,omitempty"`
+
+	// image overrides the PostgreSQL image. Defaults to the image for the flavor.
+	// A custom image must follow the flavor's environment and data-path contract.
 	// +optional
 	Image string `json:"image,omitempty"`
+
+	// passwordSecretRef references a Secret key holding the database password.
+	// When unset a random value is generated into <name>-credentials on first
+	// reconcile and never rotated. The password is only applied when the database
+	// is first initialised: changing it afterwards does not change the existing
+	// database user.
+	// +optional
+	PasswordSecretRef *corev1.SecretKeySelector `json:"passwordSecretRef,omitempty"`
 
 	// storageSize is the PVC size.
 	// +kubebuilder:default="5Gi"
@@ -165,7 +201,7 @@ type AdminSpec struct {
 	Username string `json:"username,omitempty"`
 
 	// passwordSecretRef references a Secret key holding the admin password.
-	// When unset a random password is generated into <name>-admin.
+	// When unset a random password is generated into <name>-credentials.
 	// +optional
 	PasswordSecretRef *corev1.SecretKeySelector `json:"passwordSecretRef,omitempty"`
 }

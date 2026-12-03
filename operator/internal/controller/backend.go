@@ -14,6 +14,8 @@ import (
 )
 
 const (
+	// backendUID is the "openflake" user baked into the backend image.
+	backendUID       = 1001
 	attachmentsMount = "/data/attachments"
 	hierarchyMount   = "/etc/openflake/class-hierarchy"
 )
@@ -43,20 +45,16 @@ func (r *OpenFlakeReconciler) backendEnv(of *v1alpha1.OpenFlake) []corev1.EnvVar
 	if adminUser == "" {
 		adminUser = defaultAdminUser
 	}
-	adminPass := secretKeyRef(credentialsName(of), keyAdminPassword)
-	if admin.PasswordSecretRef != nil {
-		adminPass = &corev1.EnvVarSource{SecretKeyRef: admin.PasswordSecretRef}
-	}
 
 	derived := []corev1.EnvVar{
 		// POSTGRES_PASSWORD must precede DATABASE_URL: $(VAR) expands only earlier vars.
-		{Name: envPostgresPass, ValueFrom: secretKeyRef(credentialsName(of), keyPostgresPassword)},
+		{Name: envPostgresPass, ValueFrom: postgresPasswordSource(of)},
 		{Name: "DATABASE_URL", Value: fmt.Sprintf(
 			"postgresql+asyncpg://%s:$(POSTGRES_PASSWORD)@%s:%d/%s",
 			postgresUser, postgresName(of), postgresPort, postgresDB)},
-		{Name: "SECRET_KEY", ValueFrom: secretKeyRef(credentialsName(of), keySecretKey)},
+		{Name: "SECRET_KEY", ValueFrom: secretKeySource(of)},
 		{Name: "ADMIN_USERNAME", Value: adminUser},
-		{Name: "ADMIN_PASSWORD", ValueFrom: adminPass},
+		{Name: "ADMIN_PASSWORD", ValueFrom: adminPasswordSource(of)},
 		{Name: "BASE_URL", Value: base},
 		{Name: "CORS_ORIGINS", Value: base},
 		{Name: "ATTACHMENTS_PATH", Value: attachmentsMount},
@@ -125,7 +123,7 @@ func (r *OpenFlakeReconciler) reconcileBackend(ctx context.Context, of *v1alpha1
 			ObjectMeta: metav1.ObjectMeta{Labels: labels},
 			Spec: corev1.PodSpec{
 				ImagePullSecrets: of.Spec.ImagePullSecrets,
-				SecurityContext:  podSecurity(),
+				SecurityContext:  r.podSecurity(backendUID, 0, backendUID),
 				Volumes:          volumes,
 				Containers: []corev1.Container{{
 					Name:            "backend",

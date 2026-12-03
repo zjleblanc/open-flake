@@ -271,3 +271,127 @@ func TestBackendHostHonoursClusterDomain(t *testing.T) {
 		t.Errorf("OPENFLAKE_BACKEND_HOST = %q", got)
 	}
 }
+
+func secretRef(name, key string) *corev1.SecretKeySelector {
+	return &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}
+}
+
+func TestUserSecretRefsReplaceGeneratedCredentials(t *testing.T) {
+	r, c := newReconciler(t, false, newOF(func(o *v1alpha1.OpenFlake) {
+		o.Spec.SecretKeySecretRef = secretRef("my-secrets", "token-key")
+		o.Spec.Database.PasswordSecretRef = secretRef("my-secrets", "db-pass")
+		o.Spec.Admin.PasswordSecretRef = secretRef("my-secrets", "admin-pass")
+	}))
+	reconcileOnce(t, r)
+
+	// Nothing left to generate, so no generated key may exist.
+	gen := get(t, c, &corev1.Secret{}, "of-credentials")
+	if len(gen.Data) != 0 {
+		t.Errorf("no keys should be generated when all are referenced, got %v", gen.Data)
+	}
+
+	be := get(t, c, &appsv1.Deployment{}, "of-backend")
+	env := envMap(be.Spec.Template.Spec.Containers[0].Env)
+	for name, want := range map[string]string{
+		"SECRET_KEY": "token-key", envPostgresPass: "db-pass", "ADMIN_PASSWORD": "admin-pass",
+	} {
+		ref := env[name].ValueFrom
+		if ref == nil || ref.SecretKeyRef.Name != "my-secrets" || ref.SecretKeyRef.Key != want {
+			t.Errorf("%s source = %+v, want my-secrets/%s", name, ref, want)
+		}
+	}
+
+	sts := get(t, c, &appsv1.StatefulSet{}, "of-postgres")
+	pg := envMap(sts.Spec.Template.Spec.Containers[0].Env)[envPostgresPass].ValueFrom
+	if pg == nil || pg.SecretKeyRef.Key != "db-pass" {
+		t.Errorf("postgres password source = %+v", pg)
+	}
+}
+
+func TestOnlyUnreferencedCredentialsAreGenerated(t *testing.T) {
+	r, c := newReconciler(t, false, newOF(func(o *v1alpha1.OpenFlake) {
+		o.Spec.Admin.PasswordSecretRef = secretRef("mine", "pw")
+	}))
+	reconcileOnce(t, r)
+	gen := get(t, c, &corev1.Secret{}, "of-credentials")
+	if len(gen.Data[keyAdminPassword]) != 0 {
+		t.Error("admin password must not be generated when referenced")
+	}
+	if len(gen.Data[keyPostgresPassword]) == 0 || len(gen.Data[keySecretKey]) == 0 {
+		t.Errorf("unreferenced credentials must be generated, got %v", gen.Data)
+	}
+}
+
+func TestDatabaseFlavorDefaultsByPlatform(t *testing.T) {
+	cases := []struct {
+		name      string
+		openshift bool
+		flavor    v1alpha1.DatabaseFlavor
+		image     string
+		envKey    string
+		mount     string
+	}{
+		{"kubernetes", false, "", defaultPostgresImage, "POSTGRES_PASSWORD", "/var/lib/postgresql/data"},
+		{"openshift", true, "", defaultSCLorgImage, "POSTGRESQL_PASSWORD", "/var/lib/pgsql/data"},
+		{"explicit sclorg on kubernetes", false, v1alpha1.DatabaseFlavorSCLorg, defaultSCLorgImage, "POSTGRESQL_PASSWORD", "/var/lib/pgsql/data"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, c := newReconciler(t, tc.openshift, newOF(func(o *v1alpha1.OpenFlake) { o.Spec.Database.Flavor = tc.flavor }))
+			reconcileOnce(t, r)
+			ct := get(t, c, &appsv1.StatefulSet{}, "of-postgres").Spec.Template.Spec.Containers[0]
+			if ct.Image != tc.image {
+				t.Errorf("image = %s, want %s", ct.Image, tc.image)
+			}
+			if _, ok := envMap(ct.Env)[tc.envKey]; !ok {
+				t.Errorf("env %s missing: %+v", tc.envKey, ct.Env)
+			}
+			if ct.VolumeMounts[0].MountPath != tc.mount {
+				t.Errorf("mount = %s, want %s", ct.VolumeMounts[0].MountPath, tc.mount)
+			}
+		})
+	}
+}
+
+func TestSecurityContexts(t *testing.T) {
+	workloads := func(t *testing.T, c client.Client) map[string]corev1.PodSpec {
+		return map[string]corev1.PodSpec{
+			"backend":  get(t, c, &appsv1.Deployment{}, "of-backend").Spec.Template.Spec,
+			"frontend": get(t, c, &appsv1.Deployment{}, "of-frontend").Spec.Template.Spec,
+			"postgres": get(t, c, &appsv1.StatefulSet{}, "of-postgres").Spec.Template.Spec,
+		}
+	}
+	for _, openshift := range []bool{false, true} {
+		r, c := newReconciler(t, openshift, newOF(nil))
+		reconcileOnce(t, r)
+		for name, spec := range workloads(t, c) {
+			sc, ct := spec.SecurityContext, spec.Containers[0].SecurityContext
+			if sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot {
+				t.Errorf("openshift=%v %s: must run as non-root", openshift, name)
+			}
+			if ct.Capabilities == nil || len(ct.Capabilities.Drop) != 1 || ct.Capabilities.Drop[0] != "ALL" {
+				t.Errorf("openshift=%v %s: must drop ALL capabilities", openshift, name)
+			}
+			if ct.AllowPrivilegeEscalation == nil || *ct.AllowPrivilegeEscalation {
+				t.Errorf("openshift=%v %s: privilege escalation must be disabled", openshift, name)
+			}
+			// OpenShift must assign the UID/GID itself (restricted-v2 rejects fixed ones).
+			fixed := sc.RunAsUser != nil || sc.RunAsGroup != nil || sc.FSGroup != nil
+			if openshift && fixed {
+				t.Errorf("%s: no fixed UID/GID/fsGroup on OpenShift, got %+v", name, sc)
+			}
+			if !openshift && (sc.RunAsUser == nil || sc.FSGroup == nil) {
+				t.Errorf("%s: UID and fsGroup must be pinned on Kubernetes, got %+v", name, sc)
+			}
+		}
+	}
+}
+
+func TestPostgresFSGroupPolicyProtectsDataPermissions(t *testing.T) {
+	r, c := newReconciler(t, false, newOF(nil))
+	reconcileOnce(t, r)
+	sc := get(t, c, &appsv1.StatefulSet{}, "of-postgres").Spec.Template.Spec.SecurityContext
+	if sc.FSGroupChangePolicy == nil || *sc.FSGroupChangePolicy != corev1.FSGroupChangeOnRootMismatch {
+		t.Errorf("fsGroupChangePolicy = %v, want OnRootMismatch", sc.FSGroupChangePolicy)
+	}
+}

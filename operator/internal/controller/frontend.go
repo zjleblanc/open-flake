@@ -12,6 +12,9 @@ import (
 	v1alpha1 "github.com/zjleblanc/open-flake/operator/api/v1alpha1"
 )
 
+// frontendUID is the "nginx" user in the nginx base image.
+const frontendUID = 101
+
 func (r *OpenFlakeReconciler) reconcileFrontend(ctx context.Context, of *v1alpha1.OpenFlake) error {
 	fe := of.Spec.Frontend
 	labels, sel := objectLabels(of, "frontend"), selectorLabels(of, "frontend")
@@ -39,7 +42,7 @@ func (r *OpenFlakeReconciler) reconcileFrontend(ctx context.Context, of *v1alpha
 			ObjectMeta: metav1.ObjectMeta{Labels: labels},
 			Spec: corev1.PodSpec{
 				ImagePullSecrets: of.Spec.ImagePullSecrets,
-				SecurityContext:  podSecurity(),
+				SecurityContext:  r.podSecurity(frontendUID, 0, frontendUID),
 				Containers: []corev1.Container{{
 					Name:            "frontend",
 					Image:           componentImage(of, fe.Image, "openflake-frontend"),

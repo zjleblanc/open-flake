@@ -18,6 +18,7 @@ import (
 const (
 	defaultRegistry      = "quay.io/zleblanc"
 	defaultPostgresImage = "docker.io/library/postgres:16-alpine"
+	defaultSCLorgImage   = "quay.io/sclorg/postgresql-16-c9s"
 	defaultStorageSize   = "5Gi"
 	defaultAdminUser     = "admin"
 
@@ -96,17 +97,31 @@ func randomHex(nBytes int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// podSecurity is the pod-level hardening shared by all workloads. No fixed
-// UID/GID is set so OpenShift can assign one (ADR 0007). Capabilities are not
-// dropped yet: the images start as root and drop privileges themselves.
-func podSecurity() *corev1.PodSecurityContext {
-	return &corev1.PodSecurityContext{
+// openShift reports whether the cluster is OpenShift. Route availability is
+// the detection signal (ADR 0007).
+func (r *OpenFlakeReconciler) openShift() bool { return r.RouteAvailable }
+
+// podSecurity returns the pod hardening for a workload. Pods always run as
+// non-root. On OpenShift no UID/GID/fsGroup is set so restricted-v2 assigns
+// them; elsewhere the image's own UID is pinned and fsGroup makes volumes
+// writable (ADR 0007).
+func (r *OpenFlakeReconciler) podSecurity(uid, gid, fsGroup int64) *corev1.PodSecurityContext {
+	sc := &corev1.PodSecurityContext{
+		RunAsNonRoot:   new(true),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
+	if !r.openShift() {
+		sc.RunAsUser, sc.RunAsGroup, sc.FSGroup = &uid, &gid, &fsGroup
+	}
+	return sc
 }
 
+// containerSecurity drops all capabilities and forbids privilege escalation.
 func containerSecurity() *corev1.SecurityContext {
-	return &corev1.SecurityContext{AllowPrivilegeEscalation: new(false)}
+	return &corev1.SecurityContext{
+		AllowPrivilegeEscalation: new(false),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
 }
 
 // apply creates or updates obj, owned by of. mutate sets the desired state and

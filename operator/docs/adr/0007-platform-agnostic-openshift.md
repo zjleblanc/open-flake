@@ -13,6 +13,8 @@ Use only core Kubernetes APIs by default. At startup the operator discovers whet
 
 ## Consequences
 
-- Images must run as an arbitrary UID. The backend entrypoint currently starts as root and drops to the `openflake` user with `gosu`, which `restricted-v2` forbids. This is an **accepted, documented gap**: the operator does not work around it, and the required app-side changes are listed in `docs/operator.md` ("OpenShift") to be done separately in the app. Vanilla Kubernetes is unaffected.
+- The application images run as an arbitrary non-root UID in group 0 (backend entrypoint skips `gosu`/`install` unless started as root; runtime directories are group-0 writable). Root-start behaviour for compose/Podman is unchanged. Verified with Podman as UID 1000690000:0 with all capabilities dropped.
+- All operator-created pods set `runAsNonRoot`, `RuntimeDefault` seccomp, no privilege escalation and drop ALL capabilities, so they satisfy the Kubernetes `restricted` Pod Security Standard.
+- On OpenShift no UID/GID/fsGroup is set (restricted-v2 assigns them); elsewhere the image UID and an fsGroup are pinned so volumes are writable.
+- The upstream Postgres image cannot run as an arbitrary UID, so OpenShift uses a different database image (ADR 0010).
 - OLM packaging is optional and later; plain `install.yaml` is the primary install path.
-- Amendment (implementation): capabilities cannot be dropped yet. The backend and frontend images, and the upstream Postgres image, start as root and switch user (`gosu`, nginx, `su-exec`), which needs SETUID/SETGID/CHOWN. Dropping them is part of the same app-side non-root work as above.

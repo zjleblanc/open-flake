@@ -15,13 +15,66 @@ import (
 const (
 	postgresUser = "openflake"
 	postgresDB   = "openflake"
-	pgDataDir    = "/var/lib/postgresql/data"
+
+	// UIDs of the database user in each flavor's image.
+	upstreamPostgresUID = 70 // postgres:*-alpine
+	sclorgPostgresUID   = 26 // sclorg/postgresql-*
 )
+
+// pgFlavor is the per-flavor image contract.
+type pgFlavor struct {
+	image     string
+	dataMount string
+	uid       int64
+	env       func(of *v1alpha1.OpenFlake) []corev1.EnvVar
+}
+
+var pgFlavors = map[v1alpha1.DatabaseFlavor]pgFlavor{
+	v1alpha1.DatabaseFlavorUpstream: {
+		image:     defaultPostgresImage,
+		dataMount: "/var/lib/postgresql/data",
+		uid:       upstreamPostgresUID,
+		env: func(of *v1alpha1.OpenFlake) []corev1.EnvVar {
+			return []corev1.EnvVar{
+				{Name: "POSTGRES_USER", Value: postgresUser},
+				{Name: "POSTGRES_DB", Value: postgresDB},
+				{Name: envPostgresPass, ValueFrom: postgresPasswordSource(of)},
+				// Subdirectory avoids initdb failing on a volume's lost+found.
+				{Name: "PGDATA", Value: "/var/lib/postgresql/data/pgdata"},
+			}
+		},
+	},
+	v1alpha1.DatabaseFlavorSCLorg: {
+		image:     defaultSCLorgImage,
+		dataMount: "/var/lib/pgsql/data",
+		uid:       sclorgPostgresUID,
+		env: func(of *v1alpha1.OpenFlake) []corev1.EnvVar {
+			return []corev1.EnvVar{
+				{Name: "POSTGRESQL_USER", Value: postgresUser},
+				{Name: "POSTGRESQL_DATABASE", Value: postgresDB},
+				{Name: "POSTGRESQL_PASSWORD", ValueFrom: postgresPasswordSource(of)},
+			}
+		},
+	},
+}
+
+// databaseFlavor resolves spec.database.flavor: SCLorg on OpenShift (arbitrary
+// UIDs), Upstream elsewhere (ADR 0007, ADR 0010).
+func (r *OpenFlakeReconciler) databaseFlavor(of *v1alpha1.OpenFlake) v1alpha1.DatabaseFlavor {
+	if f := of.Spec.Database.Flavor; f != "" {
+		return f
+	}
+	if r.openShift() {
+		return v1alpha1.DatabaseFlavorSCLorg
+	}
+	return v1alpha1.DatabaseFlavorUpstream
+}
 
 // reconcilePostgres creates the single-replica Postgres StatefulSet and its
 // headless Service (ADR 0006).
 func (r *OpenFlakeReconciler) reconcilePostgres(ctx context.Context, of *v1alpha1.OpenFlake) error {
 	db := of.Spec.Database
+	flavor := pgFlavors[r.databaseFlavor(of)]
 	labels, sel := objectLabels(of, "postgres"), selectorLabels(of, "postgres")
 
 	svc := &corev1.Service{}
@@ -40,7 +93,7 @@ func (r *OpenFlakeReconciler) reconcilePostgres(ctx context.Context, of *v1alpha
 
 	image := db.Image
 	if image == "" {
-		image = defaultPostgresImage
+		image = flavor.image
 	}
 	sts := &appsv1.StatefulSet{}
 	sts.Name, sts.Namespace = postgresName(of), of.Namespace
@@ -67,27 +120,27 @@ func (r *OpenFlakeReconciler) reconcilePostgres(ctx context.Context, of *v1alpha
 			}
 		}
 		sts.Spec.Replicas = ptr.To[int32](1)
+		podSec := r.podSecurity(flavor.uid, 0, flavor.uid)
+		if podSec.FSGroup != nil {
+			// A recursive fsGroup chmod would add group-write to existing data
+			// files, which Postgres refuses to start with.
+			podSec.FSGroupChangePolicy = ptr.To(corev1.FSGroupChangeOnRootMismatch)
+		}
 		sts.Spec.Template = corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: labels},
 			Spec: corev1.PodSpec{
 				ImagePullSecrets: of.Spec.ImagePullSecrets,
-				SecurityContext:  podSecurity(),
+				SecurityContext:  podSec,
 				Containers: []corev1.Container{{
-					Name:            "postgres",
+					Name:            portNamePostgres,
 					Image:           image,
 					SecurityContext: containerSecurity(),
 					Resources:       db.Resources,
 					Ports:           []corev1.ContainerPort{{Name: portNamePostgres, ContainerPort: postgresPort}},
-					Env: []corev1.EnvVar{
-						{Name: "POSTGRES_USER", Value: postgresUser},
-						{Name: "POSTGRES_DB", Value: postgresDB},
-						{Name: envPostgresPass, ValueFrom: secretKeyRef(credentialsName(of), keyPostgresPassword)},
-						// Subdirectory avoids initdb failing on a volume's lost+found.
-						{Name: "PGDATA", Value: pgDataDir + "/pgdata"},
-					},
-					VolumeMounts:   []corev1.VolumeMount{{Name: "data", MountPath: pgDataDir}},
-					ReadinessProbe: pgProbe(),
-					LivenessProbe:  pgProbe(),
+					Env:             flavor.env(of),
+					VolumeMounts:    []corev1.VolumeMount{{Name: "data", MountPath: flavor.dataMount}},
+					ReadinessProbe:  pgProbe(),
+					LivenessProbe:   pgProbe(),
 				}},
 			},
 		}

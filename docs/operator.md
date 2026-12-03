@@ -27,10 +27,31 @@ For an OpenFlake named `<n>`: Secret `<n>-credentials` (generated once, never ro
 | `version` (required) | Release tag for both images, e.g. `v1.2.3` |
 | `imageRegistry`, `imagePullSecrets` | Image source (default `quay.io/zleblanc`) |
 | `backend` / `frontend` | `replicas`, `resources`, `image` override; backend also `env`, `envFrom`, `classHierarchyConfigMaps` |
-| `database` | `image`, `storageSize`, `storageClassName`, `resources` |
+| `secretKeySecretRef` | Secret key for the backend `SECRET_KEY` (otherwise generated) |
+| `database` | `flavor`, `image`, `passwordSecretRef`, `storageSize`, `storageClassName`, `resources` |
 | `attachments` | `storageSize`, `storageClassName`, `accessMode`, or `existingClaim` |
 | `admin` | `username`, `passwordSecretRef` (otherwise generated) |
 | `ingress` | `host`, `className`, `annotations`, `tlsSecretName` |
+
+### Secrets
+
+Three credentials exist: the database password, the backend `SECRET_KEY`, and the admin password. Each can be supplied from your own Secret (`database.passwordSecretRef`, `secretKeySecretRef`, `admin.passwordSecretRef`); any not supplied is generated once into `<n>-credentials` and never rotated.
+
+```yaml
+spec:
+  version: v1.0.0
+  secretKeySecretRef: {name: openflake-secrets, key: secret-key}
+  database:
+    passwordSecretRef: {name: openflake-secrets, key: db-password}
+  admin:
+    passwordSecretRef: {name: openflake-secrets, key: admin-password}
+```
+
+The database password is only applied when the database is first initialised; changing it later does not change the existing database user. Changing `SECRET_KEY` invalidates issued tokens.
+
+### Field documentation
+
+Every field is described in the CRD schema, so `kubectl explain openflake.spec.backend` (or `oc explain`) works, and the OpenShift console shows the same text in the YAML editor sidebar and form view.
 
 The operator derives `DATABASE_URL`, `SECRET_KEY`, `ADMIN_*`, `BASE_URL`, `CORS_ORIGINS`, `ATTACHMENTS_PATH` and `CMDB_HIERARCHY_EXTRA_DIR`. Any other backend setting (see [configuration.md](configuration.md)) goes in `spec.backend.env`; a name set there overrides the derived value.
 
@@ -49,16 +70,15 @@ Change `spec.version`. The backend runs database migrations on startup (ADR 0005
 
 ## OpenShift
 
-The operator detects `route.openshift.io/v1` at startup and creates a Route (edge TLS, HTTP redirect) instead of an Ingress. It needs no OpenShift-specific build.
+The operator detects `route.openshift.io/v1` at startup and needs no OpenShift-specific build:
 
-Known gaps, to be fixed **in the application images**, not in the operator (ADR 0007):
+- it creates a Route (edge TLS, HTTP redirect) instead of an Ingress;
+- pods run under `restricted-v2` with no fixed UID/GID/fsGroup and all capabilities dropped (the application images run as an arbitrary UID in group 0);
+- the database defaults to the sclorg PostgreSQL image, which supports arbitrary UIDs (ADR 0010).
 
-1. Backend: the entrypoint starts as root and drops to `openflake` via `gosu`. Under `restricted-v2` the pod runs as an arbitrary UID, so the entrypoint and `/data`, `/etc/openflake`, `/run/openflake` must work without root or `gosu`, with group-0 write permissions.
-2. Frontend: nginx must run as an arbitrary UID: writable `/var/cache/nginx`, `/var/run`, `/tmp`, and `/etc/nginx/conf.d` for the generated config; it already listens on 8080.
-3. Postgres (upstream image): needs an arbitrary-UID-compatible image or an SCC grant until a supported variant is chosen.
-4. Once the images run non-root, the operator can drop all capabilities.
+On plain Kubernetes the same pods pin the image UID and an fsGroup, so they also satisfy the `restricted` Pod Security Standard.
 
-Until then, on OpenShift grant the namespace's service account the `anyuid` SCC, or use a cluster where that is acceptable.
+Not yet verified on a real OpenShift cluster; see the release checklist.
 
 ## Development
 
@@ -70,6 +90,10 @@ make manifests generate                # after changing api/ or RBAC markers
 ```
 
 CI (`operator-lint`, `operator-test`, `operator-e2e`) runs on every pull request touching `operator/**` or `deploy/**`.
+
+### End-to-end
+
+`make test-e2e` creates a kind cluster, deploys the operator and applies an `OpenFlake` in a `restricted` Pod Security namespace. It waits until `/health/ready` returns ready through the frontend Service, checks the `/api/now/` proxy path, and asserts `Available=True`. It needs `OPENFLAKE_E2E_BACKEND_IMAGE` and `OPENFLAKE_E2E_FRONTEND_IMAGE` (images already loaded into kind); CI builds them from the commit under test.
 
 ### Release checklist (OpenShift is verified manually, ADR 0008)
 

@@ -55,7 +55,7 @@ spec:
                   passwordSecretRef:
                     description: |-
                       passwordSecretRef references a Secret key holding the admin password.
-                      When unset a random password is generated into <name>-admin.
+                      When unset a random password is generated into <name>-credentials.
                     properties:
                       key:
                         description: The key of the secret to select from.  Must be
@@ -402,10 +402,49 @@ spec:
                 description: database configures the operator-managed PostgreSQL (ADR
                   0006).
                 properties:
-                  image:
-                    default: docker.io/library/postgres:16-alpine
-                    description: image is the PostgreSQL image.
+                  flavor:
+                    description: |-
+                      flavor selects the image contract: Upstream (postgres:16-alpine) or SCLorg
+                      (quay.io/sclorg/postgresql-16-c9s). Defaults to SCLorg on OpenShift and
+                      Upstream elsewhere. Set it when overriding image with the other kind.
+                    enum:
+                    - Upstream
+                    - SCLorg
                     type: string
+                  image:
+                    description: |-
+                      image overrides the PostgreSQL image. Defaults to the image for the flavor.
+                      A custom image must follow the flavor's environment and data-path contract.
+                    type: string
+                  passwordSecretRef:
+                    description: |-
+                      passwordSecretRef references a Secret key holding the database password.
+                      When unset a random value is generated into <name>-credentials on first
+                      reconcile and never rotated. The password is only applied when the database
+                      is first initialised: changing it afterwards does not change the existing
+                      database user.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
                   resources:
                     description: resources are the container resource requests/limits.
                     properties:
@@ -603,6 +642,33 @@ spec:
                 required:
                 - host
                 type: object
+              secretKeySecretRef:
+                description: |-
+                  secretKeySecretRef references a Secret key holding the backend SECRET_KEY
+                  (token signing). When unset a random value is generated into
+                  <name>-credentials on first reconcile and never rotated. Changing it
+                  invalidates issued tokens.
+                properties:
+                  key:
+                    description: The key of the secret to select from.  Must be a
+                      valid secret key.
+                    type: string
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                  optional:
+                    description: Specify whether the Secret or its key must be defined
+                    type: boolean
+                required:
+                - key
+                type: object
+                x-kubernetes-map-type: atomic
               version:
                 description: |-
                   version is the OpenFlake release tag (e.g. "v1.2.3") used for both the

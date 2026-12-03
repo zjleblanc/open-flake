@@ -15,3 +15,5 @@ Format: Status, Context, Decision, Consequences. Copy `0000-template.md`.
 | [0007](0007-platform-agnostic-openshift.md) | Kubernetes-agnostic with runtime OpenShift detection | Accepted |
 | [0008](0008-testing-strategy.md) | Testing strategy across Kubernetes and OpenShift | Accepted |
 | [0009](0009-service-naming-and-backend-host.md) | Per-instance resource names and an explicit nginx backend host | Accepted |
+| [0010](0010-database-flavor.md) | Database flavor selected by platform | Accepted |
+| [0011](0011-operator-distribution.md) | Where the operator is published | Proposed |

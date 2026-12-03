@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -280,7 +281,104 @@ var _ = Describe("Manager", Ordered, func() {
 		//    strings.ToLower(<Kind>),
 		// ))
 	})
+
+	// OpenFlake end-to-end: the operator must bring up a working OpenFlake.
+	// Requires locally built app images loaded into kind (the released images
+	// may predate OPENFLAKE_BACKEND_HOST), passed through the environment:
+	//   OPENFLAKE_E2E_BACKEND_IMAGE, OPENFLAKE_E2E_FRONTEND_IMAGE
+	Context("OpenFlake", func() {
+		const (
+			ofNamespace = "openflake-e2e"
+			ofName      = "e2e"
+		)
+
+		BeforeEach(func() {
+			if os.Getenv("OPENFLAKE_E2E_BACKEND_IMAGE") == "" || os.Getenv("OPENFLAKE_E2E_FRONTEND_IMAGE") == "" {
+				Skip("OPENFLAKE_E2E_BACKEND_IMAGE and OPENFLAKE_E2E_FRONTEND_IMAGE must be set")
+			}
+		})
+
+		AfterAll(func() {
+			By("collecting OpenFlake diagnostics")
+			for _, args := range [][]string{
+				{"get", "openflake", ofName, "-n", ofNamespace, "-o", "yaml"},
+				{"get", "pods", "-n", ofNamespace, "-o", "wide"},
+				{"get", "events", "-n", ofNamespace, "--sort-by=.lastTimestamp"},
+				{"logs", "-n", ofNamespace, "-l", "app.kubernetes.io/component=backend", "--tail=80"},
+			} {
+				if out, err := utils.Run(exec.Command("kubectl", args...)); err == nil {
+					_, _ = fmt.Fprintf(GinkgoWriter, "kubectl %v:\n%s\n", args, out)
+				}
+			}
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", ofNamespace, "--ignore-not-found", "--wait=false"))
+		})
+
+		It("serves /health/ready through the frontend and reports Available", func() {
+			By("creating a namespace that enforces the restricted Pod Security Standard")
+			_, err := utils.Run(exec.Command("kubectl", "create", "ns", ofNamespace))
+			Expect(err).NotTo(HaveOccurred())
+			_, err = utils.Run(exec.Command("kubectl", "label", "--overwrite", "ns", ofNamespace,
+				"pod-security.kubernetes.io/enforce=restricted"))
+			Expect(err).NotTo(HaveOccurred())
+
+			By("applying an OpenFlake")
+			cr := fmt.Sprintf(`apiVersion: openflake.io/v1alpha1
+kind: OpenFlake
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  version: v0.0.0-e2e
+  backend:
+    image: %s
+  frontend:
+    image: %s
+`, ofName, ofNamespace, os.Getenv("OPENFLAKE_E2E_BACKEND_IMAGE"), os.Getenv("OPENFLAKE_E2E_FRONTEND_IMAGE"))
+			apply := exec.Command("kubectl", "apply", "-f", "-")
+			apply.Stdin = strings.NewReader(cr)
+			_, err = utils.Run(apply)
+			Expect(err).NotTo(HaveOccurred())
+
+			frontendURL := fmt.Sprintf("http://%s-frontend.%s.svc.cluster.local:8080", ofName, ofNamespace)
+
+			By("waiting for /health/ready to return ready through the frontend Service")
+			Eventually(func(g Gomega) {
+				out, err := curlFromCluster(ofNamespace, "-fsS", frontendURL+"/health/ready")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(ContainSubstring(`"status":"ready"`))
+			}, 10*time.Minute, 10*time.Second).Should(Succeed())
+
+			By("checking the ServiceNow-compatible API path reaches the backend (401 = auth required)")
+			out, err := curlFromCluster(ofNamespace, "-s", "-o", "/dev/null", "-w", "%{http_code}",
+				frontendURL+"/api/now/table/incident")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("401"))
+
+			By("expecting Available=True on the resource")
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "get", "openflake", ofName, "-n", ofNamespace,
+					"-o", `jsonpath={.status.conditions[?(@.type=="Available")].status}`))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal("True"))
+			}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		})
+	})
+
 })
+
+// curlFromCluster runs curl in a short-lived pod that satisfies the restricted
+// Pod Security Standard and returns its output.
+func curlFromCluster(ns string, curlArgs ...string) (string, error) {
+	name := fmt.Sprintf("curl-%d", time.Now().UnixNano())
+	overrides := `{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000,` +
+		`"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"curl",` +
+		`"image":"curlimages/curl:latest","command":["curl"],"args":%s,` +
+		`"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}`
+	args, _ := json.Marshal(curlArgs)
+	return utils.Run(exec.Command("kubectl", "run", name, "--rm", "-i", "--restart=Never",
+		"--namespace", ns, "--image=curlimages/curl:latest",
+		"--overrides", fmt.Sprintf(overrides, args)))
+}
 
 // serviceAccountToken returns a token for the specified service account in the given namespace.
 // It uses the Kubernetes TokenRequest API to generate a token by directly sending a request
