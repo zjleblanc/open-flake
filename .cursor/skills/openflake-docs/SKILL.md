@@ -18,11 +18,13 @@ Keep documentation consistent across the repo. Individual topic files are the so
 | Location | Role |
 |----------|------|
 | [README.md](../../README.md) | Slim landing page: intro, architecture, quick start, documentation tables |
+| [CONTRIBUTING.md](../../CONTRIBUTING.md) | Contributor guide (repo root; also linked and bundled in docs/README.md) |
 | [docs/*.md](../../docs/) | Application guides (one topic per file) |
 | [docs/README.md](../../docs/README.md) | Guide index table + inline single-page view |
 | [scripts/docs/*.md](../../scripts/docs/) | Per-script reference (one script per file) |
 | [scripts/README.md](../../scripts/README.md) | Script index table + quick reference + inline single-page view |
 | [docs/ansible-examples/](../../docs/ansible-examples/) | Example Ansible playbooks |
+| [docs/adr/](../../docs/adr/) | Architecture Decision Records (linked from docs index header; not bundled as a guide) |
 
 Do **not** list utility scripts in `docs/README.md` — that belongs in `scripts/README.md` only.
 
@@ -86,7 +88,7 @@ python3 - <<'PY'
 import re, subprocess
 from pathlib import Path
 ROOT = Path(".").resolve()
-for md in [ROOT/"README.md", ROOT/"docs/README.md", ROOT/"scripts/README.md", *ROOT.glob("docs/*.md")]:
+for md in [ROOT/"README.md", ROOT/"CONTRIBUTING.md", ROOT/"docs/README.md", ROOT/"scripts/README.md", *ROOT.glob("docs/*.md")]:
     if not md.exists(): continue
     base = md.parent
     for m in re.finditer(r'!?\[[^\]]*\]\(([^)#\s]+)\)', md.read_text()):
@@ -110,7 +112,9 @@ rg 'docs/class-hierarchy|class-hierarchy/' docs/ README.md scripts/README.md
 
 **docs/README.md** (after `## On this page`):
 
-`installation` → `ssl-https` → `ansible-integration` → `api-compatibility` → `cmdb-class-hierarchy` → `rbac` → `development` → `configuration` → `release-tagging`
+`installation` → `ssl-https` → `ansible-integration` → `api-compatibility` → `cmdb-class-hierarchy` → `rbac` → `development` → `contributing` (from root [CONTRIBUTING.md](../../CONTRIBUTING.md)) → `configuration` → `release-tagging`
+
+`docs/adr/` is linked from the docs index header (like `ansible-examples/`); do not bundle ADR files as a guide section. Keep the Contributing index-table link as `../CONTRIBUTING.md`.
 
 **scripts/README.md**:
 

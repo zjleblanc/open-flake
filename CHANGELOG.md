@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## 2026-12-03 — Contribution guide, ADRs, and GitHub templates
+
+### Added
+- Root [CONTRIBUTING.md](CONTRIBUTING.md) (also linked and bundled in the docs index) covers how to collaborate on OpenFlake: GitHub issues, local setup via `make setup` / `make dev`, pre-commit and Conventional Commits, tests, documentation updates, Architecture Decision Records, and pull request expectations — welcoming contributions while keeping released installs stable. Screenshots and short videos that demo UI or workflow changes are encouraged on pull requests.
+- [docs/adr/](docs/adr/) holds the project ADR log and template for decisions that are hard to reverse or change what a released install can rely on.
+- GitHub issue templates (bug, feature, question) and a pull request template align reporters and contributors with the guide.
+- `make dev` is an alias for the existing `db` target so documented local setup works.
+
 ## 2026-12-03 — Enforce Conventional Commits on commit messages
 
 ### Added

@@ -40,6 +40,7 @@ For production installs from pre-built Quay images with HTTPS, see [docs/install
 | [API compatibility](docs/api-compatibility.md) | Supported APIs, tables, and Phase 1 limitations |
 | [RBAC](docs/rbac.md) | Record ownership, grants, and platform roles |
 | [Development](docs/development.md) | Local setup, pre-commit guardrails, lab seed, and tests |
+| [Contributing](CONTRIBUTING.md) | Collaboration, issues, pre-commit, tests, docs, and ADRs |
 | [Configuration](docs/configuration.md) | Environment variables |
 | [Release tagging](docs/release-tagging.md) | Git and Quay image tag strategy |
 

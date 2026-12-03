@@ -14,6 +14,8 @@ setup:
 	$(PRE_COMMIT) install
 	@echo "Dev environment ready. Pre-commit hooks installed."
 
+dev: db
+
 db:
 	@test -d .venv || python3 -m venv .venv
 	$(PIP) install -e "backend/.[dev]"

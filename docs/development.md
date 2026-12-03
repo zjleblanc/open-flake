@@ -105,5 +105,6 @@ cd backend && pytest
 
 ## See also
 
+- [Contributing](../CONTRIBUTING.md) — issues, pull requests, docs, and ADRs
 - [Configuration](configuration.md) — environment variables
 - [Quick Start](../README.md#quick-start-podman) — run the full stack with Podman
