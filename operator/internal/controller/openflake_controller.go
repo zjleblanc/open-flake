@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -27,11 +28,16 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1alpha1 "github.com/zjleblanc/open-flake/operator/api/v1alpha1"
 )
@@ -43,7 +49,21 @@ const (
 	CondDatabaseReady = "DatabaseReady"
 	CondBackendReady  = "BackendReady"
 	CondFrontendReady = "FrontendReady"
+	// CondDatabaseStorage is False when spec.database storage no longer matches
+	// the StatefulSet's write-once volume claim template.
+	CondDatabaseStorage = "DatabaseStorageSynced"
 )
+
+// specError is a problem the user must fix: retrying does not help. It is
+// reported on the Reconciled and Available conditions instead of failing the
+// reconcile. RequeueAfter covers causes no watch observes.
+type specError struct {
+	Reason       string
+	Message      string
+	RequeueAfter time.Duration
+}
+
+func (e *specError) Error() string { return e.Message }
 
 // OpenFlakeReconciler reconciles a OpenFlake object
 type OpenFlakeReconciler struct {
@@ -57,6 +77,18 @@ type OpenFlakeReconciler struct {
 	// ClusterDomain is the cluster's DNS domain (default "cluster.local"). The
 	// frontend needs a fully qualified backend name (ADR 0009).
 	ClusterDomain string
+
+	// APIReader reads Secrets the manager cache does not hold: the cache is
+	// limited to operator-managed Secrets, but spec.ingress.tlsSecretName names
+	// a user Secret. Falls back to Client when nil.
+	APIReader client.Reader
+}
+
+func (r *OpenFlakeReconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 func (r *OpenFlakeReconciler) clusterDomain() string {
@@ -87,12 +119,8 @@ func (r *OpenFlakeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	orig := of.DeepCopy()
 
-	if err := validate(of); err != nil {
-		log.Info("invalid spec", "reason", err.Error())
-		setCond(of, CondReconciled, metav1.ConditionFalse, "InvalidSpec", err.Error())
-		setCond(of, CondAvailable, metav1.ConditionFalse, "InvalidSpec", "spec is invalid")
-		// A spec edit triggers a new reconcile; retrying would not help.
-		return ctrl.Result{}, r.patchStatus(ctx, of, orig)
+	if err := r.validate(of); err != nil {
+		return r.reportSpecError(ctx, of, orig, &specError{Reason: "InvalidSpec", Message: err.Error()})
 	}
 
 	steps := []struct {
@@ -111,6 +139,10 @@ func (r *OpenFlakeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			// A conflict means another writer (often our own previous update) changed
 			// the object first. It is routine optimistic concurrency, not a failure:
 			// retry without flipping the Reconciled condition.
+			var se *specError
+			if errors.As(err, &se) {
+				return r.reportSpecError(ctx, of, orig, se)
+			}
 			if apierrors.IsConflict(err) {
 				log.V(1).Info("conflict, requeueing", "step", s.name)
 				return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -131,8 +163,23 @@ func (r *OpenFlakeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, r.patchStatus(ctx, of, orig)
 }
 
+// reportSpecError records a user-fixable problem. A spec edit triggers a new
+// reconcile, so only causes outside the watches request a requeue.
+func (r *OpenFlakeReconciler) reportSpecError(
+	ctx context.Context, of, orig *v1alpha1.OpenFlake, se *specError,
+) (ctrl.Result, error) {
+	logf.FromContext(ctx).Info("Reconcile stopped", "reason", se.Reason, "message", se.Message)
+	setCond(of, CondReconciled, metav1.ConditionFalse, se.Reason, se.Message)
+	setCond(of, CondAvailable, metav1.ConditionFalse, se.Reason, "reconciliation is stopped, see the Reconciled condition")
+	return ctrl.Result{RequeueAfter: se.RequeueAfter}, r.patchStatus(ctx, of, orig)
+}
+
 // validate rejects specs the operator cannot safely realise.
-func validate(of *v1alpha1.OpenFlake) error {
+func (r *OpenFlakeReconciler) validate(of *v1alpha1.OpenFlake) error {
+	if of.Spec.Database.Flavor == v1alpha1.DatabaseFlavorUpstream && r.openShift() {
+		return fmt.Errorf("spec.database.flavor=Upstream cannot run on OpenShift: the upstream image " +
+			"needs a fixed UID but restricted-v2 assigns an arbitrary one; use SCLorg")
+	}
 	be := of.Spec.Backend
 	if be.Replicas != nil && *be.Replicas > 1 &&
 		of.Spec.Attachments.ExistingClaim == "" &&
@@ -162,6 +209,7 @@ func (r *OpenFlakeReconciler) computeReadiness(ctx context.Context, of *v1alpha1
 		return err
 	}
 
+	r.setDatabaseStorageCondition(of, sts)
 	setReady(of, CondDatabaseReady, dbReady)
 	setReady(of, CondBackendReady, beReady)
 	setReady(of, CondFrontendReady, feReady)
@@ -171,8 +219,30 @@ func (r *OpenFlakeReconciler) computeReadiness(ctx context.Context, of *v1alpha1
 	} else {
 		setCond(of, CondAvailable, metav1.ConditionFalse, "NotReady", "waiting for components to become ready")
 	}
-	of.Status.URL = r.publicURL(of)
+	of.Status.URL = r.publicURL(of) // "" clears a published URL: the field is not omitempty
 	return nil
+}
+
+// setDatabaseStorageCondition reports when spec.database.storageSize or
+// storageClassName differ from the live StatefulSet claim template. The
+// template is write-once, so such an edit would otherwise look applied.
+func (r *OpenFlakeReconciler) setDatabaseStorageCondition(of *v1alpha1.OpenFlake, sts *appsv1.StatefulSet) {
+	if len(sts.Spec.VolumeClaimTemplates) == 0 {
+		return
+	}
+	live := sts.Spec.VolumeClaimTemplates[0].Spec
+	db := of.Spec.Database
+	want := quantityOrDefault(db.StorageSize)
+	got := live.Resources.Requests[corev1.ResourceStorage]
+	wantClass, gotClass := ptr.Deref(db.StorageClassName, ""), ptr.Deref(live.StorageClassName, "")
+	if want.Cmp(got) == 0 && wantClass == gotClass {
+		setCond(of, CondDatabaseStorage, metav1.ConditionTrue, "InSync", "")
+		return
+	}
+	setCond(of, CondDatabaseStorage, metav1.ConditionFalse, "Immutable", fmt.Sprintf(
+		"the database volume claim is fixed at creation (size %s, class %q); the spec asks for size %s, class %q. "+
+			"Resize the PVC data-%s-0 directly if the StorageClass allows it",
+		got.String(), gotClass, want.String(), wantClass, postgresName(of)))
 }
 
 func (r *OpenFlakeReconciler) fetchReady(
@@ -193,7 +263,9 @@ func deploymentReady(d *appsv1.Deployment) bool {
 	if d.Spec.Replicas != nil {
 		want = *d.Spec.Replicas
 	}
-	return d.Status.ObservedGeneration >= d.Generation &&
+	// A deliberately stopped component is not an available one.
+	return want > 0 &&
+		d.Status.ObservedGeneration >= d.Generation &&
 		d.Status.UpdatedReplicas >= want &&
 		d.Status.AvailableReplicas >= want
 }
@@ -224,13 +296,33 @@ func DetectRoute(dc discovery.DiscoveryInterface) bool {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OpenFlakeReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.OpenFlake{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).
-		Owns(&corev1.Secret{}).
 		Owns(&networkingv1.Ingress{}).
-		Named("openflake").
-		Complete(r)
+		// The credentials Secret is retained, so it has no owner reference to
+		// follow: map it back through its instance label instead.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(secretToOpenFlake))
+	if r.RouteAvailable {
+		// Registered only when the API group exists: on plain Kubernetes the
+		// watch would fail manager startup.
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(routeGVK)
+		b = b.Watches(route, handler.EnqueueRequestForOwner(
+			mgr.GetScheme(), mgr.GetRESTMapper(), &v1alpha1.OpenFlake{}, handler.OnlyControllerOwner()))
+	}
+	return b.Named("openflake").Complete(r)
+}
+
+// secretToOpenFlake enqueues the OpenFlake named by an operator-managed Secret.
+func secretToOpenFlake(_ context.Context, obj client.Object) []reconcile.Request {
+	l := obj.GetLabels()
+	if l["app.kubernetes.io/managed-by"] != ManagedBy || l["app.kubernetes.io/instance"] == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Name: l["app.kubernetes.io/instance"], Namespace: obj.GetNamespace(),
+	}}}
 }

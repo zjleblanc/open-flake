@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +16,9 @@ import (
 const (
 	postgresUser = "openflake"
 	postgresDB   = "openflake"
+
+	// annotationFlavor records the flavor that initialised the data volume.
+	annotationFlavor = "openflake.io/database-flavor"
 
 	// UIDs of the database user in each flavor's image.
 	upstreamPostgresUID = 70 // postgres:*-alpine
@@ -99,6 +103,19 @@ func (r *OpenFlakeReconciler) reconcilePostgres(ctx context.Context, of *v1alpha
 	sts.Name, sts.Namespace = postgresName(of), of.Namespace
 	return r.apply(ctx, of, sts, func() error {
 		sts.Labels = labels
+		// The volume's layout (mount path, env names) belongs to the flavor that
+		// first wrote it; the claim template is write-once, so a flavor change
+		// would start the other image on files it cannot adopt.
+		want := string(r.databaseFlavor(of))
+		if cur := sts.Annotations[annotationFlavor]; cur != "" && cur != want {
+			return &specError{Reason: "InvalidSpec", Message: fmt.Sprintf(
+				"spec.database.flavor cannot change from %s to %s: the existing data volume was initialised by %[1]s. "+
+					"Revert the flavor, or delete the OpenFlake and its data PVC to start over", cur, want)}
+		}
+		if sts.Annotations == nil {
+			sts.Annotations = map[string]string{}
+		}
+		sts.Annotations[annotationFlavor] = want
 		if isNew(sts) {
 			// Immutable after creation.
 			sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: sel}

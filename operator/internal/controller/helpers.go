@@ -22,6 +22,9 @@ const (
 	defaultStorageSize   = "5Gi"
 	defaultAdminUser     = "admin"
 
+	// ManagedBy labels every operator-created object (and scopes the Secret cache).
+	ManagedBy = "openflake-operator"
+
 	backendPort  = 8000
 	frontendPort = 8080
 	postgresPort = 5432
@@ -44,6 +47,10 @@ func backendName(of *v1alpha1.OpenFlake) string     { return of.Name + "-backend
 func frontendName(of *v1alpha1.OpenFlake) string    { return of.Name + "-frontend" }
 func attachmentsName(of *v1alpha1.OpenFlake) string { return of.Name + "-attachments" }
 
+// postgresDataClaim is the PVC the StatefulSet's "data" claim template creates
+// for its only pod.
+func postgresDataClaim(of *v1alpha1.OpenFlake) string { return "data-" + postgresName(of) + "-0" }
+
 // selectorLabels are immutable once a workload exists; keep them minimal.
 func selectorLabels(of *v1alpha1.OpenFlake, component string) map[string]string {
 	return map[string]string{
@@ -55,7 +62,7 @@ func selectorLabels(of *v1alpha1.OpenFlake, component string) map[string]string 
 
 func objectLabels(of *v1alpha1.OpenFlake, component string) map[string]string {
 	l := selectorLabels(of, component)
-	l["app.kubernetes.io/managed-by"] = "openflake-operator"
+	l["app.kubernetes.io/managed-by"] = ManagedBy
 	l["app.kubernetes.io/version"] = of.Spec.Version
 	return l
 }

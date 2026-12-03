@@ -636,8 +636,10 @@ spec:
                     type: string
                   tlsSecretName:
                     description: |-
-                      tlsSecretName enables TLS using this Secret; empty serves plain HTTP
-                      unless the platform or an annotation provisions certificates.
+                      tlsSecretName enables TLS using this kubernetes.io/tls Secret; empty serves
+                      plain HTTP unless the platform or an annotation provisions certificates.
+                      On a Route the Secret's certificate, key and optional ca.crt are copied
+                      into the Route (edge termination); the Secret must exist.
                     type: string
                 required:
                 - host
@@ -746,8 +748,10 @@ spec:
                 description: observedVersion is the version last fully rolled out.
                 type: string
               url:
-                description: url is the externally reachable address, when ingress
-                  is configured.
+                description: |-
+                  url is the externally reachable address, when ingress is configured.
+                  Empty when it is not. Deliberately not omitempty: the status merge patch
+                  must be able to clear a previously published URL.
                 type: string
             type: object
         required:

@@ -153,35 +153,34 @@ func TestUserEnvOverridesDerivedEnv(t *testing.T) {
 	}
 }
 
-func TestPostgresPasswordPrecedesDatabaseURL(t *testing.T) {
+func TestDatabaseURLIsLeftToTheEntrypoint(t *testing.T) {
 	r, _ := newReconciler(t, false)
-	idx := map[string]int{}
-	for i, e := range r.backendEnv(newOF(nil)) {
-		idx[e.Name] = i
+	m := envMap(r.backendEnv(newOF(nil)))
+	if _, ok := m["DATABASE_URL"]; ok {
+		t.Error("DATABASE_URL must not embed the password; the entrypoint builds it")
 	}
-	// $(VAR) expansion only sees earlier variables.
-	if idx["POSTGRES_PASSWORD"] >= idx["DATABASE_URL"] {
-		t.Errorf("POSTGRES_PASSWORD (%d) must precede DATABASE_URL (%d)", idx["POSTGRES_PASSWORD"], idx["DATABASE_URL"])
+	if m["POSTGRES_PASSWORD"].ValueFrom == nil || m["OPENFLAKE_DB_HOST"].Value != "of-postgres" {
+		t.Errorf("entrypoint inputs missing: %+v", m)
 	}
 }
 
 func TestValidateRejectsMultiReplicaRWO(t *testing.T) {
 	multi := func(o *v1alpha1.OpenFlake) { o.Spec.Backend.Replicas = ptr.To[int32](2) }
-	if err := validate(newOF(multi)); err == nil {
+	if err := (&OpenFlakeReconciler{}).validate(newOF(multi)); err == nil {
 		t.Error("expected error for 2 replicas on ReadWriteOnce attachments")
 	}
 	rwx := func(o *v1alpha1.OpenFlake) {
 		multi(o)
 		o.Spec.Attachments.AccessMode = corev1.ReadWriteMany
 	}
-	if err := validate(newOF(rwx)); err != nil {
+	if err := (&OpenFlakeReconciler{}).validate(newOF(rwx)); err != nil {
 		t.Errorf("RWX should be accepted: %v", err)
 	}
 	claim := func(o *v1alpha1.OpenFlake) {
 		multi(o)
 		o.Spec.Attachments.ExistingClaim = "shared"
 	}
-	if err := validate(newOF(claim)); err != nil {
+	if err := (&OpenFlakeReconciler{}).validate(newOF(claim)); err != nil {
 		t.Errorf("existing claim should be accepted: %v", err)
 	}
 }
@@ -216,7 +215,11 @@ func TestIngressVersusRoute(t *testing.T) {
 		t.Errorf("status.url = %q", u)
 	}
 
-	r, c = newReconciler(t, true, newOF(withIngress))
+	tlsSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: "ns"},
+		Data:       map[string][]byte{corev1.TLSCertKey: []byte("crt"), corev1.TLSPrivateKeyKey: []byte("key")},
+	}
+	r, c = newReconciler(t, true, newOF(withIngress), tlsSecret)
 	reconcileOnce(t, r)
 	if err := c.Get(context.Background(), types.NamespacedName{Name: "of", Namespace: "ns"}, &networkingv1.Ingress{}); err == nil {
 		t.Error("no Ingress expected when Routes are available")

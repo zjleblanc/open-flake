@@ -61,7 +61,7 @@ kubectl create rolebinding alice-openflake -n my-ns \
 
 ## Secrets
 
-Three credentials exist: the database password, the backend `SECRET_KEY`, and the admin password. Each can come from your own Secret (`database.passwordSecretRef`, `secretKeySecretRef`, `admin.passwordSecretRef`); any not supplied is generated once into `<name>-credentials` and never rotated. The database password is only applied when the database is first initialised, and changing `SECRET_KEY` invalidates issued tokens. See [api.md](api.md).
+Three credentials exist: the database password, the backend `SECRET_KEY`, and the admin password. Each can come from your own Secret (`database.passwordSecretRef`, `secretKeySecretRef`, `admin.passwordSecretRef`); any not supplied is generated once into `<name>-credentials` and never rotated. The generated Secret is retained when the `OpenFlake` is deleted, like the database volume it unlocks; if that volume exists and the Secret is gone, the operator stops with `CredentialsMissing` rather than generate a password the database would not accept. The database password is only applied when the database is first initialised, and changing `SECRET_KEY` invalidates issued tokens. See [api.md](api.md).
 
 Read the generated admin password:
 
@@ -71,7 +71,7 @@ kubectl -n <ns> get secret <name>-credentials -o jsonpath='{.data.admin-password
 
 ## Upgrades
 
-Change `spec.version`. The backend runs database migrations on startup ([ADR 0005](adr/0005-app-owns-migrations.md)), so an upgrade is a rolling update. Rolling back to an older image after a forward migration is unsupported.
+Change `spec.version`. The backend runs database migrations on startup ([ADR 0005](adr/0005-app-owns-migrations.md)), so an upgrade replaces the backend pod. With the default `ReadWriteOnce` attachments volume the Deployment uses `Recreate` (a surged second pod could not mount the volume), so the backend is briefly unavailable; with `ReadWriteMany` or an `existingClaim` it is a rolling update. Rolling back to an older image after a forward migration is unsupported.
 
 ## Uninstall
 
@@ -82,7 +82,7 @@ kubectl -n <ns> delete openflake <name>
 kubectl delete -f install.yaml        # operator, RBAC, CRD (and the operator namespace)
 ```
 
-Deleting an `OpenFlake` removes everything it created **except two PVCs**, which are retained to protect data: `<name>-attachments` and `data-<name>-postgres-0`. Delete them explicitly to remove the data (or delete the namespace). Whether the underlying PersistentVolumes go too depends on the StorageClass reclaim policy: `Delete` removes them, `Retain` leaves them for you to delete.
+Deleting an `OpenFlake` removes everything it created **except two PVCs and the credentials Secret**, which are retained to protect data: `<name>-attachments`, `data-<name>-postgres-0` and `<name>-credentials` (the Secret holds the password the database volume was initialised with). Delete them explicitly to remove the data (or delete the namespace); delete the PVC and Secret together, or neither. Whether the underlying PersistentVolumes go too depends on the StorageClass reclaim policy: `Delete` removes them, `Retain` leaves them for you to delete.
 
 ## OpenShift
 
@@ -102,17 +102,21 @@ The split between what you declare and what the operator creates:
 
 - **Put in Git:** the Namespace, the CRD, the operator RBAC and Deployment (`install.yaml`, pinned to a release tag), and the `OpenFlake` resource. Apply them in that order (for Argo CD: sync waves for the CRD and namespace first, the operator next, the `OpenFlake` last).
 - **Do not put in Git:** anything listed under "Resources created" in [api.md](api.md). Those are owned by the `OpenFlake`, so Argo CD does not track them.
-- **Credentials:** the generated Secret is operator-owned. To keep credentials declarative, set the three `*SecretRef` fields and manage those Secrets with your secret tooling (ExternalSecrets, sealed-secrets, Vault).
+- **Credentials:** the generated Secret is created by the operator and retained on delete. To keep credentials declarative, set the three `*SecretRef` fields and manage those Secrets with your secret tooling (ExternalSecrets, sealed-secrets, Vault).
 - **Health:** Argo CD has no built-in health for `OpenFlake`. Add a custom health check that reads `status.conditions` for `Available=True`.
 - **CRD size:** use server-side apply for the CRD.
-- **Deleting the application** leaves the two retained PVCs (see Uninstall).
+- **Deleting the application** leaves the two retained PVCs and the credentials Secret (see Uninstall).
 - **Cluster scope:** the CRD and ClusterRoles are cluster-scoped, so the Argo CD instance needs permission to manage cluster resources. A namespace-scoped instance (the OpenShift GitOps default) cannot create them.
 - **Per-cluster values** (`version`, image overrides, `ingress.host`, storage sizes and classes) belong in the environment overlay.
+
+## Security: trust boundary
+
+The manager's ClusterRole grants `get`/`list`/`watch` on Secrets cluster-wide, so whoever can run the operator can read every Secret in the cluster. The operator narrows what it does with that: its cache holds only Secrets labelled `app.kubernetes.io/managed-by=openflake-operator`, and a user Secret (the `tlsSecretName` Secret, for a Route) is read by name on demand. Kubernetes RBAC cannot select Secrets by label, so the grant itself stays broad. Treat the operator's namespace and ServiceAccount as highly privileged.
 
 ## Limitations
 
 - PostgreSQL is a single replica with no backup or HA. External PostgreSQL support is planned.
-- On first start the backend may restart once or twice: the database Service has no DNS record until the database pod is ready. It recovers on its own.
+- A `tlsSecretName` Secret for a Route is copied at reconcile time and is not watched: after rotating the certificate, touch the `OpenFlake` (for example change an annotation) to re-sync the Route.
 
 ## Development
 

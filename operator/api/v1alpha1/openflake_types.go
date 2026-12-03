@@ -222,8 +222,10 @@ type IngressSpec struct {
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 
-	// tlsSecretName enables TLS using this Secret; empty serves plain HTTP
-	// unless the platform or an annotation provisions certificates.
+	// tlsSecretName enables TLS using this kubernetes.io/tls Secret; empty serves
+	// plain HTTP unless the platform or an annotation provisions certificates.
+	// On a Route the Secret's certificate, key and optional ca.crt are copied
+	// into the Route (edge termination); the Secret must exist.
 	// +optional
 	TLSSecretName string `json:"tlsSecretName,omitempty"`
 }
@@ -235,8 +237,10 @@ type OpenFlakeStatus struct {
 	ObservedVersion string `json:"observedVersion,omitempty"`
 
 	// url is the externally reachable address, when ingress is configured.
+	// Empty when it is not. Deliberately not omitempty: the status merge patch
+	// must be able to clear a previously published URL.
 	// +optional
-	URL string `json:"url,omitempty"`
+	URL string `json:"url"`
 
 	// conditions: Available, DatabaseReady, BackendReady, FrontendReady.
 	// +listType=map

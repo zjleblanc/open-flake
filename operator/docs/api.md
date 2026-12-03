@@ -92,7 +92,7 @@ Images are resolved as `<imageRegistry>/openflake-backend:<version>` and
 | `storageClassName` | string | cluster default | StorageClass for the data PVC |
 | `resources` | ResourceRequirements | | Container requests/limits |
 
-The database is a single replica with no backup or HA. Switching `flavor` on an existing database is unsupported.
+The database is a single replica with no backup or HA. The flavor is recorded on the StatefulSet when it is created and cannot change afterwards (`InvalidSpec`): the data volume belongs to the image contract that initialised it. `Upstream` is rejected on OpenShift, where the image cannot run as an assigned UID. `storageSize` and `storageClassName` apply only at creation; a later edit sets `DatabaseStorageSynced=False` instead of silently doing nothing.
 
 ### spec.attachments
 
@@ -119,7 +119,7 @@ PVC specs are immutable: they are applied at creation and not changed afterwards
 | `host` | string, **required** | | Public hostname |
 | `className` | string | | IngressClass (ignored for Routes) |
 | `annotations` | map | | Added to the Ingress/Route (e.g. `cert-manager.io/cluster-issuer`) |
-| `tlsSecretName` | string | | Enables TLS on an Ingress using this Secret |
+| `tlsSecretName` | string | | `kubernetes.io/tls` Secret. On an Ingress it is referenced; on a Route its `tls.crt`, `tls.key` and optional `ca.crt` are copied into the Route (edge termination). The Secret must exist |
 
 On a cluster serving `route.openshift.io/v1` a Route is created instead of an Ingress, always with edge
 TLS and an HTTP-to-HTTPS redirect ([ADR 0007](adr/0007-platform-agnostic-openshift.md)).
@@ -128,17 +128,18 @@ TLS and an HTTP-to-HTTPS redirect ([ADR 0007](adr/0007-platform-agnostic-openshi
 
 | Field | Description |
 |-------|-------------|
-| `url` | Externally reachable address when `spec.ingress` is set (`https` for Routes or when `tlsSecretName` is set) |
+| `url` | Externally reachable address when `spec.ingress` is set (`https` for Routes or when `tlsSecretName` is set); empty, and cleared, when it is not |
 | `observedVersion` | `spec.version` last fully rolled out |
 | `conditions` | See below |
 
 | Condition | True when |
 |-----------|-----------|
-| `Reconciled` | All resources were created/updated. `False` with reason `InvalidSpec` (spec rejected) or `ReconcileError` |
+| `Reconciled` | All resources were created/updated. `False` with reason `InvalidSpec` (spec rejected), `CredentialsMissing` (see below) or `ReconcileError` |
 | `DatabaseReady` | The Postgres StatefulSet has a ready pod |
 | `BackendReady` | The latest backend rollout is fully available |
 | `FrontendReady` | The latest frontend rollout is fully available |
-| `Available` | Database, backend and frontend are all ready (reason `AllReady`) |
+| `Available` | Database, backend and frontend are all ready (reason `AllReady`). Never true while a component is scaled to `replicas: 0` |
+| `DatabaseStorageSynced` | `spec.database` storage matches the StatefulSet's volume claim template |
 
 ```bash
 kubectl -n <ns> wait --for=condition=Available openflake/<name> --timeout=10m
@@ -147,6 +148,8 @@ kubectl -n <ns> wait --for=condition=Available openflake/<name> --timeout=10m
 ## Validation
 
 - `spec.backend.replicas > 1` requires `spec.attachments.accessMode: ReadWriteMany` or `spec.attachments.existingClaim`. Otherwise the resource is rejected: `Reconciled=False`, reason `InvalidSpec`, and no workloads are created.
+- `spec.database.flavor` cannot change once the database exists, and `Upstream` is rejected on OpenShift (`InvalidSpec`).
+- If the data PVC `data-<n>-postgres-0` exists but `<n>-credentials` lacks a generated key, reconciliation stops with `Reconciled=False`, reason `CredentialsMissing`. A new random password would not apply to the existing data directory. Restore the Secret, or delete the PVC to start with an empty database.
 
 ## Resources created
 
@@ -155,10 +158,10 @@ except where noted.
 
 | Kind | Name | Notes |
 |------|------|-------|
-| Secret | `<n>-credentials` | Generated once for any credential without a `*SecretRef`; never rotated |
+| Secret | `<n>-credentials` | Generated once for any credential without a `*SecretRef`; never rotated. **Retained** on delete (no owner reference), like the Postgres volume it unlocks |
 | PVC | `<n>-attachments` | **Retained** on delete (no owner reference). Not created with `existingClaim` |
 | StatefulSet, headless Service | `<n>-postgres` | Data PVC `data-<n>-postgres-0` is **retained** on delete |
-| Deployment, Service | `<n>-backend` | Port 8000; migrations run on startup |
+| Deployment, Service | `<n>-backend` | Port 8000; migrations run on startup. An init container waits for the database. Strategy is `Recreate` unless the attachments volume is shared (`ReadWriteMany` or `existingClaim`) |
 | Deployment, Service | `<n>-frontend` | Port 8080 (nginx) |
 | Ingress or Route | `<n>` | Only with `spec.ingress` |
 
@@ -166,7 +169,7 @@ except where noted.
 
 | Variable | Value |
 |----------|-------|
-| `DATABASE_URL` | `postgresql+asyncpg://openflake:$(POSTGRES_PASSWORD)@<n>-postgres:5432/openflake` |
+| `OPENFLAKE_DB_HOST`, `_PORT`, `_USER`, `_NAME` | The database Service, port, user and name. The backend entrypoint ([`deploy/database-url.sh`](../../deploy/database-url.sh)) builds `DATABASE_URL` from these and a percent-encoded `POSTGRES_PASSWORD`, so any password is safe. Set `DATABASE_URL` in `spec.backend.env` to bypass it |
 | `POSTGRES_PASSWORD`, `SECRET_KEY`, `ADMIN_PASSWORD` | From the referenced or generated Secret |
 | `ADMIN_USERNAME` | `spec.admin.username` |
 | `BASE_URL`, `CORS_ORIGINS` | `status.url`, or `http://<n>-backend:8000` with no ingress |

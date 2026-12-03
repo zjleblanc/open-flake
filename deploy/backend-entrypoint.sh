@@ -8,6 +8,10 @@ SSL_KEY="${OPENFLAKE_SSL_KEY:-privkey.pem}"
 CERT_PATH="${SSL_DIR}/${SSL_CERT}"
 KEY_PATH="${SSL_DIR}/${SSL_KEY}"
 
+# shellcheck source=/dev/null
+. /app/database-url.sh
+build_database_url
+
 # Started as root (compose/Podman): drop to the openflake user with gosu.
 # Started as an arbitrary non-root UID (OpenShift restricted-v2, or a pod with
 # runAsUser set): run uvicorn directly; gosu and chown would fail.
