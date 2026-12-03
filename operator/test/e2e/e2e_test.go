@@ -73,6 +73,13 @@ var _ = Describe("Manager", Ordered, func() {
 		cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", managerImage))
 		_, err = utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred(), "Failed to deploy the controller-manager")
+
+		// The metrics test binds the optional metrics-reader ClusterRole, which is
+		// not part of the default install (ADR 0012).
+		By("installing the optional user roles")
+		cmd = exec.Command("make", "deploy-user-roles")
+		_, err = utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred(), "Failed to install the optional user roles")
 	})
 
 	// After all tests have been executed, clean up by undeploying the controller, uninstalling CRDs,
@@ -80,6 +87,10 @@ var _ = Describe("Manager", Ordered, func() {
 	AfterAll(func() {
 		By("cleaning up the curl pod for metrics")
 		cmd := exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace)
+		_, _ = utils.Run(cmd)
+
+		By("removing the optional user roles")
+		cmd = exec.Command("make", "undeploy-user-roles")
 		_, _ = utils.Run(cmd)
 
 		By("undeploying the controller-manager")

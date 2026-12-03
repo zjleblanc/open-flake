@@ -17,3 +17,4 @@ Format: Status, Context, Decision, Consequences. Copy `0000-template.md`.
 | [0009](0009-service-naming-and-backend-host.md) | Per-instance resource names and an explicit nginx backend host | Accepted |
 | [0010](0010-database-flavor.md) | Database flavor selected by platform | Accepted |
 | [0011](0011-operator-distribution.md) | Where the operator is published | Accepted |
+| [0012](0012-optional-user-roles.md) | Optional user-facing ClusterRoles are a separate, opt-in install | Accepted |

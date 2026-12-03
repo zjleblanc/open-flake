@@ -1,0 +1,20 @@
+# Optional, opt-in ClusterRoles (ADR 0012). Not part of the default install.
+#
+# These grant nothing by themselves: bind a user or group to one of them.
+#   openflake-operator-openflake-viewer-role   get/list/watch OpenFlake
+#   openflake-operator-openflake-editor-role   + create/update/delete
+#   openflake-operator-openflake-admin-role    full access
+#   openflake-operator-metrics-reader          GET /metrics on the operator
+#
+# They deliberately do NOT aggregate into the built-in admin/edit/view roles.
+# Whoever can create an OpenFlake can make the operator create Routes with any
+# hostname (the operator holds routes/custom-host), so grant access explicitly.
+#
+# Install:  kustomize build config/user-roles | kubectl apply -f -
+# Or release asset: user-roles.yaml
+namePrefix: openflake-operator-
+resources:
+- metrics_reader_role.yaml
+- openflake_admin_role.yaml
+- openflake_editor_role.yaml
+- openflake_viewer_role.yaml

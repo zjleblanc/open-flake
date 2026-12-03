@@ -16,6 +16,27 @@ kubectl get openflake -w
 
 Use `--cluster-domain=<domain>` on the manager if the cluster DNS domain is not `cluster.local`.
 
+### Installing from a release
+
+```bash
+kubectl apply -f https://github.com/zjleblanc/open-flake/releases/download/operator-vX.Y.Z/install.yaml
+# optional, see below:
+kubectl apply -f https://github.com/zjleblanc/open-flake/releases/download/operator-vX.Y.Z/user-roles.yaml
+```
+
+`install.yaml` contains only what the operator needs. Cluster-scoped objects (these cannot live in a namespace): the Namespace, the CRD, and two ClusterRoles with their two ClusterRoleBindings (manager and metrics-auth).
+
+### Who can create an OpenFlake (optional `user-roles.yaml`)
+
+Out of the box only cluster-admins can create an `OpenFlake`. `user-roles.yaml` adds four ClusterRoles you can bind to users or groups: `openflake-operator-openflake-viewer-role`, `-editor-role`, `-admin-role` and `openflake-operator-metrics-reader`. They are not bound to anyone and do **not** aggregate into the built-in `admin`/`edit`/`view` roles (ADR 0012).
+
+Creating an `OpenFlake` is a privileged operation: the operator can create a Route with any hostname on its behalf, so grant these roles deliberately.
+
+```bash
+kubectl create rolebinding alice-openflake -n my-ns \
+  --clusterrole=openflake-operator-openflake-editor-role --user=alice
+```
+
 ## What gets created
 
 For an OpenFlake named `<n>`: Secret `<n>-credentials` (generated once, never rotated), PVC `<n>-attachments`, StatefulSet and headless Service `<n>-postgres`, Deployment and Service `<n>-backend` and `<n>-frontend`, and Ingress/Route `<n>` when `spec.ingress` is set. Everything except the attachments PVC is garbage-collected with the OpenFlake. The attachments PVC and the Postgres data PVC are **retained** on deletion.

@@ -17,11 +17,5 @@ resources:
 # More info: https://book.kubebuilder.io/reference/metrics.html
 - metrics_auth_role.yaml
 - metrics_auth_role_binding.yaml
-- metrics_reader_role.yaml
-# For each CRD, "Admin", "Editor" and "Viewer" roles are scaffolded by
-# default, aiding admins in cluster management. Those roles are
-# not used by the openflake-operator itself. You can comment the following lines
-# if you do not want those helpers be installed with your Project.
-- openflake_admin_role.yaml
-- openflake_editor_role.yaml
-- openflake_viewer_role.yaml
+# The optional viewer/editor/admin and metrics-reader ClusterRoles live in
+# ../user-roles and are installed separately (ADR 0012).

@@ -107,6 +107,12 @@ jobs:
             exit 1
           fi
 
+      # Optional, opt-in ClusterRoles, kept out of install.yaml (ADR 0012).
+      - name: Build optional user roles
+        run: |
+          make build-user-roles
+          test "$(grep -c '^kind: ClusterRole$' dist/user-roles.yaml)" = "4"
+
       - name: Create GitHub Release
         if: github.event_name == 'push'
         env:
@@ -117,4 +123,4 @@ jobs:
         run: |
           FLAGS=(--title "OpenFlake Operator ${VERSION}" --generate-notes)
           [[ "${STABLE}" == "true" ]] || FLAGS+=(--prerelease)
-          gh release create "${TAG}" dist/install.yaml "${FLAGS[@]}"
+          gh release create "${TAG}" dist/install.yaml dist/user-roles.yaml "${FLAGS[@]}"
