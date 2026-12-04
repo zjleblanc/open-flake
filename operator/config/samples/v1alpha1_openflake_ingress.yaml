@@ -1,0 +1,21 @@
+# Exposed with an Ingress on Kubernetes, or a Route on OpenShift (auto-detected).
+apiVersion: openflake.io/v1alpha1
+kind: OpenFlake
+metadata:
+  name: openflake
+spec:
+  version: v1.0.0
+  ingress:
+    host: openflake.example.com
+    className: nginx
+    tlsSecretName: openflake-tls
+    # annotations:
+    #   cert-manager.io/cluster-issuer: letsencrypt-prod
+  database:
+    storageSize: 20Gi
+  attachments:
+    storageSize: 20Gi
+  backend:
+    env:
+      - name: LOG_LEVEL
+        value: DEBUG

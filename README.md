@@ -26,6 +26,39 @@ podman compose -f deploy/podman-compose.yaml up -d --build
 
 For production installs from pre-built Quay images with HTTPS, see [docs/installation.md](docs/installation.md).
 
+## Quick Start (Kubernetes / OpenShift operator)
+
+The [operator](operator/docs/operator.md) deploys all three tiers from one `OpenFlake` resource. The same steps work on Kubernetes and OpenShift (`kubectl` or `oc`); on OpenShift a Route is created automatically and no extra SCC is needed.
+
+```bash
+# 1. Install the operator (CRD, RBAC, controller). Replace X.Y.Z with an operator release.
+kubectl apply -f https://github.com/zjleblanc/open-flake/releases/download/operator-vX.Y.Z/install.yaml
+kubectl -n openflake-operator-system rollout status deploy/openflake-operator-controller-manager
+
+# 2. Create an instance. `version` is an OpenFlake application release tag.
+kubectl create namespace openflake
+kubectl apply -f - <<'EOF'
+apiVersion: openflake.io/v1alpha1
+kind: OpenFlake
+metadata:
+  name: openflake
+  namespace: openflake
+spec:
+  version: vX.Y.Z
+  ingress:
+    host: openflake.apps.example.com   # Kubernetes: also set className / tlsSecretName if needed
+EOF
+
+# 3. Wait for it, then read the URL and the generated admin password.
+kubectl -n openflake wait --for=condition=Available openflake/openflake --timeout=10m
+kubectl -n openflake get openflake openflake
+kubectl -n openflake get secret openflake-credentials -o jsonpath='{.data.admin-password}' | base64 -d; echo
+```
+
+Log in at the URL shown with user `admin`. To remove it: `kubectl -n openflake delete openflake openflake`; the two PVCs (database and attachments) are kept until you delete them. Prerequisites, uninstall, upgrades, secrets, OpenShift notes and GitOps guidance are in the [operator guide](operator/docs/operator.md); every field is in the [API reference](operator/docs/api.md).
+
+> No operator release is published yet. Until the first `operator-v*` tag, build and deploy from source (see the guide), and use an application release that includes the non-root image changes.
+
 ## Documentation
 
 ### Application
@@ -43,6 +76,16 @@ For production installs from pre-built Quay images with HTTPS, see [docs/install
 | [Contributing](CONTRIBUTING.md) | Collaboration, issues, pre-commit, tests, docs, and ADRs |
 | [Configuration](docs/configuration.md) | Environment variables |
 | [Release tagging](docs/release-tagging.md) | Git and Quay image tag strategy |
+
+### Operator
+
+[Operator guide](operator/docs/operator.md)
+
+| Guide | Description |
+|-------|-------------|
+| [Operator guide](operator/docs/operator.md) | Install, secrets, upgrades, uninstall, OpenShift, GitOps, releasing |
+| [API reference](operator/docs/api.md) | `OpenFlake` spec and status fields, defaults, and resources created |
+| [Design decisions](operator/docs/adr/README.md) | Architecture decision records |
 
 ### Utilities
 

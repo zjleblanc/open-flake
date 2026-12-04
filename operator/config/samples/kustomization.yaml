@@ -1,0 +1,6 @@
+## Append samples of your project ##
+resources:
+- v1alpha1_openflake.yaml
+- v1alpha1_openflake_ingress.yaml
+- v1alpha1_openflake_ha.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

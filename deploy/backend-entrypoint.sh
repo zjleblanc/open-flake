@@ -8,9 +8,22 @@ SSL_KEY="${OPENFLAKE_SSL_KEY:-privkey.pem}"
 CERT_PATH="${SSL_DIR}/${SSL_CERT}"
 KEY_PATH="${SSL_DIR}/${SSL_KEY}"
 
-run_uvicorn() {
-  exec gosu openflake uvicorn app.main:app "$@"
-}
+# shellcheck source=/dev/null
+. /app/database-url.sh
+build_database_url
+
+# Started as root (compose/Podman): drop to the openflake user with gosu.
+# Started as an arbitrary non-root UID (OpenShift restricted-v2, or a pod with
+# runAsUser set): run uvicorn directly; gosu and chown would fail.
+if [ "$(id -u)" = "0" ]; then
+  run_uvicorn() {
+    exec gosu openflake uvicorn app.main:app "$@"
+  }
+else
+  run_uvicorn() {
+    exec uvicorn app.main:app "$@"
+  }
+fi
 
 if [ -f "${CERT_PATH}" ] && [ -f "${KEY_PATH}" ]; then
   if [ ! -r "${CERT_PATH}" ] || [ ! -r "${KEY_PATH}" ]; then
@@ -19,17 +32,26 @@ if [ -f "${CERT_PATH}" ] && [ -f "${KEY_PATH}" ]; then
     ssl_print_unreadable_hint "${SSL_DIR}" "${SSL_CERT}" "${SSL_KEY}"
     exit 1
   fi
-  install -d -o openflake -g openflake -m 750 "${RUN_SSL_DIR}"
-  install -o openflake -g openflake -m 640 "${CERT_PATH}" "${RUN_SSL_DIR}/${SSL_CERT}"
-  install -o openflake -g openflake -m 640 "${KEY_PATH}" "${RUN_SSL_DIR}/${SSL_KEY}"
+  if [ "$(id -u)" = "0" ]; then
+    # Re-own copies so the unprivileged openflake user can read them.
+    install -d -o openflake -g openflake -m 750 "${RUN_SSL_DIR}"
+    install -o openflake -g openflake -m 640 "${CERT_PATH}" "${RUN_SSL_DIR}/${SSL_CERT}"
+    install -o openflake -g openflake -m 640 "${KEY_PATH}" "${RUN_SSL_DIR}/${SSL_KEY}"
+    USE_CERT="${RUN_SSL_DIR}/${SSL_CERT}"
+    USE_KEY="${RUN_SSL_DIR}/${SSL_KEY}"
+  else
+    # Already readable by this UID (checked above); use the mounted files.
+    USE_CERT="${CERT_PATH}"
+    USE_KEY="${KEY_PATH}"
+  fi
   echo "SSL certificates found; enabling HTTPS on port 8000"
-  echo "  certificate: ${RUN_SSL_DIR}/${SSL_CERT}"
-  echo "  key: ${RUN_SSL_DIR}/${SSL_KEY}"
+  echo "  certificate: ${USE_CERT}"
+  echo "  key: ${USE_KEY}"
   run_uvicorn \
     --host 0.0.0.0 \
     --port 8000 \
-    --ssl-certfile "${RUN_SSL_DIR}/${SSL_CERT}" \
-    --ssl-keyfile "${RUN_SSL_DIR}/${SSL_KEY}"
+    --ssl-certfile "${USE_CERT}" \
+    --ssl-keyfile "${USE_KEY}"
 fi
 
 if [ "${OPENFLAKE_SSL_REQUIRED:-0}" = "1" ]; then

@@ -27,8 +27,13 @@ podman_resolver() {
   awk '/^nameserver/{print $2; exit}' /etc/resolv.conf 2>/dev/null || echo "127.0.0.11"
 }
 
+# nginx's resolver ignores DNS search domains, so on Kubernetes set
+# OPENFLAKE_BACKEND_HOST to a fully qualified name (e.g. backend.<ns>.svc).
+BACKEND_HOST="${OPENFLAKE_BACKEND_HOST:-backend}"
+
 apply_resolver() {
-  sed "s|__RESOLVER__|$(podman_resolver)|g" "$1"
+  sed -e "s|__RESOLVER__|$(podman_resolver)|g" \
+    -e "s|__BACKEND_HOST__|${BACKEND_HOST}|g" "$1"
 }
 
 if [ -f "${CERT_PATH}" ] && [ -f "${KEY_PATH}" ]; then

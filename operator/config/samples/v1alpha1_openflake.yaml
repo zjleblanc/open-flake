@@ -1,0 +1,8 @@
+# Minimal OpenFlake: managed Postgres, generated credentials, ClusterIP only.
+apiVersion: openflake.io/v1alpha1
+kind: OpenFlake
+metadata:
+  name: openflake-sample
+spec:
+  # Release tag from https://quay.io/repository/zleblanc/openflake-backend
+  version: v1.0.0

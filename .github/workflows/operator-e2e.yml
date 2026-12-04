@@ -1,0 +1,73 @@
+name: Operator E2E (kind)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "operator/**"
+      - "deploy/**"
+      - ".github/workflows/operator-*.yml"
+  pull_request:
+    paths:
+      - "operator/**"
+      - "deploy/**"
+      - ".github/workflows/operator-*.yml"
+
+permissions: {}
+
+defaults:
+  run:
+    working-directory: operator
+
+jobs:
+  test-e2e:
+    permissions:
+      contents: read
+    name: Run on Ubuntu
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: operator/go.mod
+
+      # Pinned release with a pinned checksum, like the actions above.
+      - name: Install kind
+        env:
+          KIND_VERSION: v0.33.0
+          KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+        run: |
+          curl -fsSLo ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  kind" | sha256sum --check
+          chmod +x ./kind
+          sudo mv ./kind /usr/local/bin/kind
+
+      - name: Verify kind installation
+        run: kind version
+
+      - name: Create kind cluster
+        run: make setup-test-e2e
+
+      # The released images may predate changes the operator depends on
+      # (e.g. OPENFLAKE_BACKEND_HOST), so test the images built from this commit.
+      - name: Build and load OpenFlake images into kind
+        working-directory: .
+        run: |
+          docker build -f deploy/Containerfile.backend -t openflake-backend:e2e .
+          docker build -f deploy/Containerfile.frontend -t openflake-frontend:e2e .
+          kind load docker-image openflake-backend:e2e openflake-frontend:e2e \
+            --name openflake-operator-test-e2e
+
+      - name: Running Test e2e
+        env:
+          OPENFLAKE_E2E_BACKEND_IMAGE: openflake-backend:e2e
+          OPENFLAKE_E2E_FRONTEND_IMAGE: openflake-frontend:e2e
+          CERT_MANAGER_INSTALL_SKIP: "true"
+        run: |
+          go mod tidy
+          make test-e2e
