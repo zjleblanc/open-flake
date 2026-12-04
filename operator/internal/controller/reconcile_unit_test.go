@@ -178,7 +178,7 @@ func TestValidateRejectsMultiReplicaRWO(t *testing.T) {
 	}
 	claim := func(o *v1alpha1.OpenFlake) {
 		multi(o)
-		o.Spec.Attachments.ExistingClaim = "shared"
+		o.Spec.Attachments.ExistingClaim = sharedClaim
 	}
 	if err := (&OpenFlakeReconciler{}).validate(newOF(claim)); err != nil {
 		t.Errorf("existing claim should be accepted: %v", err)

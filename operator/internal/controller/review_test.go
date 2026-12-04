@@ -23,6 +23,7 @@ import (
 const (
 	pgClaimName = "data-of-postgres-0"
 	tlsName     = "tls"
+	sharedClaim = "shared"
 )
 
 func withIngress(o *v1alpha1.OpenFlake) {
@@ -49,7 +50,7 @@ func TestBackendStrategyFollowsAttachmentsAccessMode(t *testing.T) {
 	}{
 		"default RWO":    {nil, appsv1.RecreateDeploymentStrategyType},
 		"RWX":            {func(o *v1alpha1.OpenFlake) { o.Spec.Attachments.AccessMode = corev1.ReadWriteMany }, appsv1.RollingUpdateDeploymentStrategyType},
-		"existing claim": {func(o *v1alpha1.OpenFlake) { o.Spec.Attachments.ExistingClaim = "shared" }, appsv1.RollingUpdateDeploymentStrategyType},
+		"existing claim": {func(o *v1alpha1.OpenFlake) { o.Spec.Attachments.ExistingClaim = sharedClaim }, appsv1.RollingUpdateDeploymentStrategyType},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -297,7 +298,7 @@ func TestAttachmentsStorageDriftIsReported(t *testing.T) {
 }
 
 func TestAttachmentsStorageConditionAbsentWithExistingClaim(t *testing.T) {
-	r, c := newReconciler(t, false, newOF(func(o *v1alpha1.OpenFlake) { o.Spec.Attachments.ExistingClaim = "shared" }))
+	r, c := newReconciler(t, false, newOF(func(o *v1alpha1.OpenFlake) { o.Spec.Attachments.ExistingClaim = sharedClaim }))
 	reconcileOnce(t, r)
 	if cond := condition(t, c, CondAttachmentsStorage); cond != nil {
 		t.Errorf("unexpected condition: %+v", cond)
