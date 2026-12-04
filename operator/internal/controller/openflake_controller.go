@@ -318,10 +318,19 @@ func (r *OpenFlakeReconciler) patchStatus(ctx context.Context, of, orig *v1alpha
 	return r.Status().Patch(ctx, of, client.MergeFrom(orig))
 }
 
-// DetectRoute reports whether the cluster serves route.openshift.io/v1.
-func DetectRoute(dc discovery.DiscoveryInterface) bool {
+// DetectRoute reports whether the cluster serves route.openshift.io/v1. Only a
+// definite "not found" means no: any other error (an API server blip at
+// startup) is returned, because guessing "no" would silently switch the whole
+// operator to Ingress mode and the Upstream database default.
+func DetectRoute(dc discovery.DiscoveryInterface) (bool, error) {
 	_, err := dc.ServerResourcesForGroupVersion("route.openshift.io/v1")
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return false, err
 }
 
 // SetupWithManager sets up the controller with the Manager.

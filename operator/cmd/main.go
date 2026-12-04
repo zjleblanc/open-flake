@@ -185,7 +185,12 @@ func main() {
 		setupLog.Error(err, "Failed to create discovery client")
 		os.Exit(1)
 	}
-	routeAvailable := controller.DetectRoute(dc)
+	routeAvailable, err := controller.DetectRoute(dc)
+	if err != nil {
+		// Exiting restarts the pod; assuming "no Routes" would be wrong on OpenShift.
+		setupLog.Error(err, "Failed to detect whether the cluster serves Routes")
+		os.Exit(1)
+	}
 	setupLog.Info("Platform detection", "openshiftRoute", routeAvailable)
 
 	if err := (&controller.OpenFlakeReconciler{

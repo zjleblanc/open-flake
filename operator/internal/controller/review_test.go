@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -13,7 +14,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -302,5 +305,27 @@ func TestAttachmentsStorageConditionAbsentWithExistingClaim(t *testing.T) {
 	reconcileOnce(t, r)
 	if cond := condition(t, c, CondAttachmentsStorage); cond != nil {
 		t.Errorf("unexpected condition: %+v", cond)
+	}
+}
+
+type fakeDiscovery struct {
+	discovery.DiscoveryInterface
+	err error
+}
+
+func (f fakeDiscovery) ServerResourcesForGroupVersion(string) (*metav1.APIResourceList, error) {
+	return nil, f.err
+}
+
+func TestDetectRouteOnlyTreatsNotFoundAsAbsent(t *testing.T) {
+	notFoundErr := apierrors.NewNotFound(schema.GroupResource{Group: "route.openshift.io"}, "v1")
+	if got, err := DetectRoute(fakeDiscovery{err: notFoundErr}); err != nil || got {
+		t.Errorf("not found: got %v, %v; want false, nil", got, err)
+	}
+	if got, err := DetectRoute(fakeDiscovery{}); err != nil || !got {
+		t.Errorf("served: got %v, %v; want true, nil", got, err)
+	}
+	if _, err := DetectRoute(fakeDiscovery{err: errors.New("connection refused")}); err == nil {
+		t.Error("a transient error must be returned, not read as no Routes")
 	}
 }
