@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -30,14 +31,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1alpha1 "github.com/zjleblanc/open-flake/operator/api/v1alpha1"
 )
@@ -52,6 +51,15 @@ const (
 	// CondDatabaseStorage is False when spec.database storage no longer matches
 	// the StatefulSet's write-once volume claim template.
 	CondDatabaseStorage = "DatabaseStorageSynced"
+	// CondAttachmentsStorage is the same for the operator-created attachments PVC.
+	CondAttachmentsStorage = "AttachmentsStorageSynced"
+)
+
+// Reasons set on the Reconciled condition.
+const (
+	reasonInvalidSpec = "InvalidSpec"
+	reasonImmutable   = "Immutable"
+	reasonInSync      = "InSync"
 )
 
 // specError is a problem the user must fix: retrying does not help. It is
@@ -77,18 +85,6 @@ type OpenFlakeReconciler struct {
 	// ClusterDomain is the cluster's DNS domain (default "cluster.local"). The
 	// frontend needs a fully qualified backend name (ADR 0009).
 	ClusterDomain string
-
-	// APIReader reads Secrets the manager cache does not hold: the cache is
-	// limited to operator-managed Secrets, but spec.ingress.tlsSecretName names
-	// a user Secret. Falls back to Client when nil.
-	APIReader client.Reader
-}
-
-func (r *OpenFlakeReconciler) reader() client.Reader {
-	if r.APIReader != nil {
-		return r.APIReader
-	}
-	return r.Client
 }
 
 func (r *OpenFlakeReconciler) clusterDomain() string {
@@ -102,7 +98,10 @@ func (r *OpenFlakeReconciler) clusterDomain() string {
 // +kubebuilder:rbac:groups=openflake.io,resources=openflakes/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=openflake.io,resources=openflakes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=services;secrets;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// Secrets are read by name and never listed or watched, so the operator cannot
+// enumerate Secrets (see the manager Client's cache settings in cmd/main.go).
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update;patch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=route.openshift.io,resources=routes;routes/custom-host,verbs=get;list;watch;create;update;patch;delete
 
@@ -120,7 +119,7 @@ func (r *OpenFlakeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	orig := of.DeepCopy()
 
 	if err := r.validate(of); err != nil {
-		return r.reportSpecError(ctx, of, orig, &specError{Reason: "InvalidSpec", Message: err.Error()})
+		return r.reportSpecError(ctx, of, orig, &specError{Reason: reasonInvalidSpec, Message: err.Error()})
 	}
 
 	steps := []struct {
@@ -139,8 +138,7 @@ func (r *OpenFlakeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			// A conflict means another writer (often our own previous update) changed
 			// the object first. It is routine optimistic concurrency, not a failure:
 			// retry without flipping the Reconciled condition.
-			var se *specError
-			if errors.As(err, &se) {
+			if se, ok := errors.AsType[*specError](err); ok {
 				return r.reportSpecError(ctx, of, orig, se)
 			}
 			if apierrors.IsConflict(err) {
@@ -210,6 +208,9 @@ func (r *OpenFlakeReconciler) computeReadiness(ctx context.Context, of *v1alpha1
 	}
 
 	r.setDatabaseStorageCondition(of, sts)
+	if err := r.setAttachmentsStorageCondition(ctx, of); err != nil {
+		return err
+	}
 	setReady(of, CondDatabaseReady, dbReady)
 	setReady(of, CondBackendReady, beReady)
 	setReady(of, CondFrontendReady, feReady)
@@ -236,13 +237,42 @@ func (r *OpenFlakeReconciler) setDatabaseStorageCondition(of *v1alpha1.OpenFlake
 	got := live.Resources.Requests[corev1.ResourceStorage]
 	wantClass, gotClass := ptr.Deref(db.StorageClassName, ""), ptr.Deref(live.StorageClassName, "")
 	if want.Cmp(got) == 0 && wantClass == gotClass {
-		setCond(of, CondDatabaseStorage, metav1.ConditionTrue, "InSync", "")
+		setCond(of, CondDatabaseStorage, metav1.ConditionTrue, reasonInSync, "")
 		return
 	}
-	setCond(of, CondDatabaseStorage, metav1.ConditionFalse, "Immutable", fmt.Sprintf(
+	setCond(of, CondDatabaseStorage, metav1.ConditionFalse, reasonImmutable, fmt.Sprintf(
 		"the database volume claim is fixed at creation (size %s, class %q); the spec asks for size %s, class %q. "+
 			"Resize the PVC data-%s-0 directly if the StorageClass allows it",
 		got.String(), gotClass, want.String(), wantClass, postgresName(of)))
+}
+
+// setAttachmentsStorageCondition is setDatabaseStorageCondition for the
+// operator-created attachments PVC, whose spec is also write-once. The
+// StorageClass is compared only when set: the API server fills in the default
+// class on a PVC that names none.
+func (r *OpenFlakeReconciler) setAttachmentsStorageCondition(ctx context.Context, of *v1alpha1.OpenFlake) error {
+	if of.Spec.Attachments.ExistingClaim != "" {
+		meta.RemoveStatusCondition(&of.Status.Conditions, CondAttachmentsStorage)
+		return nil
+	}
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := r.Get(ctx, client.ObjectKey{Name: attachmentsName(of), Namespace: of.Namespace}, pvc); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	a := of.Spec.Attachments
+	want := quantityOrDefault(a.StorageSize)
+	got := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
+	classOK := a.StorageClassName == nil || ptr.Deref(pvc.Spec.StorageClassName, "") == *a.StorageClassName
+	modeOK := slices.Contains(pvc.Spec.AccessModes, attachmentsAccessMode(of))
+	if want.Cmp(got) == 0 && classOK && modeOK {
+		setCond(of, CondAttachmentsStorage, metav1.ConditionTrue, reasonInSync, "")
+		return nil
+	}
+	setCond(of, CondAttachmentsStorage, metav1.ConditionFalse, reasonImmutable, fmt.Sprintf(
+		"the attachments PVC %s is fixed at creation (size %s, access modes %v); the spec asks for a different "+
+			"size, class or access mode. Resize the PVC directly if the StorageClass allows it, or recreate it",
+		pvc.Name, got.String(), pvc.Spec.AccessModes))
+	return nil
 }
 
 func (r *OpenFlakeReconciler) fetchReady(
@@ -301,10 +331,7 @@ func (r *OpenFlakeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).
-		Owns(&networkingv1.Ingress{}).
-		// The credentials Secret is retained, so it has no owner reference to
-		// follow: map it back through its instance label instead.
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(secretToOpenFlake))
+		Owns(&networkingv1.Ingress{})
 	if r.RouteAvailable {
 		// Registered only when the API group exists: on plain Kubernetes the
 		// watch would fail manager startup.
@@ -314,15 +341,4 @@ func (r *OpenFlakeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			mgr.GetScheme(), mgr.GetRESTMapper(), &v1alpha1.OpenFlake{}, handler.OnlyControllerOwner()))
 	}
 	return b.Named("openflake").Complete(r)
-}
-
-// secretToOpenFlake enqueues the OpenFlake named by an operator-managed Secret.
-func secretToOpenFlake(_ context.Context, obj client.Object) []reconcile.Request {
-	l := obj.GetLabels()
-	if l["app.kubernetes.io/managed-by"] != ManagedBy || l["app.kubernetes.io/instance"] == "" {
-		return nil
-	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{
-		Name: l["app.kubernetes.io/instance"], Namespace: obj.GetNamespace(),
-	}}}
 }

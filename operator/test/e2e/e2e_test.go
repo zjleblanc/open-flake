@@ -210,7 +210,7 @@ var _ = Describe("Manager", Ordered, func() {
 					"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
 				output, err := utils.Run(cmd)
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(Equal("True"), "Controller pod not ready")
+				g.Expect(output).To(Equal(condTrue), "Controller pod not ready")
 			}
 			Eventually(verifyControllerPodReady, 3*time.Minute, time.Second).Should(Succeed())
 
@@ -333,18 +333,7 @@ var _ = Describe("Manager", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("applying an OpenFlake")
-			cr := fmt.Sprintf(`apiVersion: openflake.io/v1alpha1
-kind: OpenFlake
-metadata:
-  name: %s
-  namespace: %s
-spec:
-  version: v0.0.0-e2e
-  backend:
-    image: %s
-  frontend:
-    image: %s
-`, ofName, ofNamespace, os.Getenv("OPENFLAKE_E2E_BACKEND_IMAGE"), os.Getenv("OPENFLAKE_E2E_FRONTEND_IMAGE"))
+			cr := openFlakeManifest(ofNamespace, ofName)
 			apply := exec.Command("kubectl", "apply", "-f", "-")
 			apply.Stdin = strings.NewReader(cr)
 			_, err = utils.Run(apply)
@@ -372,12 +361,122 @@ spec:
 				out, err := utils.Run(exec.Command("kubectl", "get", "openflake", ofName, "-n", ofNamespace,
 					"-o", `jsonpath={.status.conditions[?(@.type=="Available")].status}`))
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(out).To(Equal("True"))
+				g.Expect(out).To(Equal(condTrue))
 			}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		})
+
+		kubectlOF := func(args ...string) (string, error) {
+			return utils.Run(exec.Command("kubectl", append(args, "-n", ofNamespace)...))
+		}
+		availableIs := func(want string) {
+			Eventually(func(g Gomega) {
+				out, err := kubectlOF("get", "openflake", ofName,
+					"-o", `jsonpath={.status.conditions[?(@.type=="Available")].status}`)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal(want))
+			}, 5*time.Minute, 5*time.Second).Should(Succeed())
+		}
+
+		It("upgrades the backend on the default ReadWriteOnce volume", func() {
+			By("changing the backend pod template, as a version bump would")
+			_, err := kubectlOF("patch", "openflake", ofName, typeMerge, "-p",
+				`{"spec":{"backend":{"env":[{"name":"LOG_LEVEL","value":"DEBUG"}]}}}`)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("expecting the rollout to finish: a surged second pod could not mount the RWO claim")
+			Eventually(func(g Gomega) {
+				strategy, err := kubectlOF("get", "deploy", ofName+"-backend", "-o", "jsonpath={.spec.strategy.type}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strategy).To(Equal("Recreate"))
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			_, err = kubectlOF("rollout", "status", "deploy/"+ofName+"-backend", "--timeout=4m")
+			Expect(err).NotTo(HaveOccurred())
+			availableIs(condTrue)
+		})
+
+		It("publishes status.url for an ingress and clears it, with the Ingress, when removed", func() {
+			By("setting spec.ingress")
+			_, err := kubectlOF("patch", "openflake", ofName, typeMerge, "-p",
+				`{"spec":{"ingress":{"host":"e2e.example.com"}}}`)
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func(g Gomega) {
+				out, err := kubectlOF("get", "openflake", ofName, "-o", jsonpathURL)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal("http://e2e.example.com"))
+				_, err = kubectlOF("get", "ingress", ofName)
+				g.Expect(err).NotTo(HaveOccurred())
+			}, 2*time.Minute, 3*time.Second).Should(Succeed())
+
+			By("clearing spec.ingress")
+			_, err = kubectlOF("patch", "openflake", ofName, "--type=json", "-p",
+				`[{"op":"remove","path":"/spec/ingress"}]`)
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func(g Gomega) {
+				_, err := kubectlOF("get", "ingress", ofName)
+				g.Expect(err).To(HaveOccurred(), "the Ingress must be deleted")
+				out, err := kubectlOF("get", "openflake", ofName, "-o", jsonpathURL)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(BeEmpty(), "status.url must be cleared")
+			}, 2*time.Minute, 3*time.Second).Should(Succeed())
+		})
+
+		It("keeps the credentials and database volume when deleted, and adopts them on recreate", func() {
+			secretValue := func() string {
+				out, err := kubectlOF("get", "secret", ofName+"-credentials",
+					"-o", "jsonpath={.data.postgres-password}")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(out).NotTo(BeEmpty())
+				return out
+			}
+			before := secretValue()
+
+			By("deleting the OpenFlake")
+			_, err := kubectlOF("delete", "openflake", ofName, "--wait=true", "--timeout=3m")
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func(g Gomega) {
+				_, err := kubectlOF("get", "deploy", ofName+"-backend")
+				g.Expect(err).To(HaveOccurred())
+			}, 2*time.Minute, 3*time.Second).Should(Succeed())
+
+			By("expecting the credentials Secret and the Postgres PVC to remain")
+			Expect(secretValue()).To(Equal(before))
+			_, err = kubectlOF("get", "pvc", "data-"+ofName+"-postgres-0")
+			Expect(err).NotTo(HaveOccurred())
+
+			By("recreating the OpenFlake: the same password must unlock the retained database")
+			apply := exec.Command("kubectl", "apply", "-f", "-")
+			apply.Stdin = strings.NewReader(openFlakeManifest(ofNamespace, ofName))
+			_, err = utils.Run(apply)
+			Expect(err).NotTo(HaveOccurred())
+			availableIs(condTrue)
+			Expect(secretValue()).To(Equal(before))
 		})
 	})
 
 })
+
+const (
+	condTrue    = "True"
+	typeMerge   = "--type=merge"
+	jsonpathURL = "jsonpath={.status.url}"
+)
+
+// openFlakeManifest is the minimal OpenFlake the e2e applies, using locally
+// built images.
+func openFlakeManifest(ns, name string) string {
+	return fmt.Sprintf(`apiVersion: openflake.io/v1alpha1
+kind: OpenFlake
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  version: v0.0.0-e2e
+  backend:
+    image: %s
+  frontend:
+    image: %s
+`, name, ns, os.Getenv("OPENFLAKE_E2E_BACKEND_IMAGE"), os.Getenv("OPENFLAKE_E2E_FRONTEND_IMAGE"))
+}
 
 // curlFromCluster runs curl in a short-lived pod that satisfies the restricted
 // Pod Security Standard and returns its output.

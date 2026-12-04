@@ -14,11 +14,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1alpha1 "github.com/zjleblanc/open-flake/operator/api/v1alpha1"
+)
+
+const (
+	pgClaimName = "data-of-postgres-0"
+	tlsName     = "tls"
 )
 
 func withIngress(o *v1alpha1.OpenFlake) {
@@ -72,7 +76,7 @@ func TestCredentialsSecretIsRetained(t *testing.T) {
 }
 
 func TestMissingCredentialsStopWhenDatabaseVolumeExists(t *testing.T) {
-	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-of-postgres-0", Namespace: "ns"}}
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: pgClaimName, Namespace: "ns"}}
 	r, c := newReconciler(t, false, newOF(nil), pvc)
 	res, err := r.Reconcile(context.Background(),
 		ctrlRequest())
@@ -94,7 +98,7 @@ func TestMissingCredentialsStopWhenDatabaseVolumeExists(t *testing.T) {
 }
 
 func TestExistingCredentialsAreAdoptedOverExistingVolume(t *testing.T) {
-	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-of-postgres-0", Namespace: "ns"}}
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: pgClaimName, Namespace: "ns"}}
 	sec := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "of-credentials", Namespace: "ns"},
 		Data: map[string][]byte{
@@ -117,25 +121,11 @@ func TestRecreatedSecretIsRegeneratedOnlyWithoutVolume(t *testing.T) {
 	}
 	// The StatefulSet controller would have created the PVC by now.
 	if err := c.Create(context.Background(),
-		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-of-postgres-0", Namespace: "ns"}}); err != nil {
+		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: pgClaimName, Namespace: "ns"}}); err != nil {
 		t.Fatal(err)
 	}
 	reconcileOnce(t, r)
 	notFound(t, c, &corev1.Secret{}, "of-credentials")
-}
-
-func TestSecretMapsToOpenFlakeByLabel(t *testing.T) {
-	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: "of-credentials", Namespace: "ns", Labels: objectLabels(newOF(nil), "credentials"),
-	}}
-	reqs := secretToOpenFlake(context.Background(), sec)
-	if len(reqs) != 1 || reqs[0].Name != "of" || reqs[0].Namespace != "ns" {
-		t.Errorf("requests = %v", reqs)
-	}
-	if reqs := secretToOpenFlake(context.Background(),
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "ns"}}); len(reqs) != 0 {
-		t.Errorf("unlabelled Secret must not map: %v", reqs)
-	}
 }
 
 func TestClearingIngressDeletesIngressAndURL(t *testing.T) {
@@ -185,32 +175,32 @@ func TestClearingIngressLeavesForeignIngressAlone(t *testing.T) {
 
 func TestRouteCopiesTLSSecret(t *testing.T) {
 	tls := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: tlsName, Namespace: "ns"},
 		Data: map[string][]byte{
 			corev1.TLSCertKey: []byte("CRT"), corev1.TLSPrivateKeyKey: []byte("KEY"), "ca.crt": []byte("CA"),
 		},
 	}
 	r, c := newReconciler(t, true, newOF(func(o *v1alpha1.OpenFlake) {
-		o.Spec.Ingress = &v1alpha1.IngressSpec{Host: testHost, TLSSecretName: "tls"}
+		o.Spec.Ingress = &v1alpha1.IngressSpec{Host: testHost, TLSSecretName: tlsName}
 	}), tls)
 	reconcileOnce(t, r)
 	route := &unstructured.Unstructured{}
 	route.SetGroupVersionKind(routeGVK)
 	get(t, c, route, "of")
 	for field, want := range map[string]string{"certificate": "CRT", "key": "KEY", "caCertificate": "CA"} {
-		if got, _, _ := unstructured.NestedString(route.Object, "spec", "tls", field); got != want {
+		if got, _, _ := unstructured.NestedString(route.Object, "spec", tlsName, field); got != want {
 			t.Errorf("tls.%s = %q, want %q", field, got, want)
 		}
 	}
 }
 
 func TestRouteWithMalformedTLSSecretIsInvalidSpec(t *testing.T) {
-	tls := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: "ns"}}
+	tls := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tlsName, Namespace: "ns"}}
 	r, c := newReconciler(t, true, newOF(func(o *v1alpha1.OpenFlake) {
-		o.Spec.Ingress = &v1alpha1.IngressSpec{Host: testHost, TLSSecretName: "tls"}
+		o.Spec.Ingress = &v1alpha1.IngressSpec{Host: testHost, TLSSecretName: tlsName}
 	}), tls)
 	reconcileOnce(t, r)
-	if cond := condition(t, c, CondReconciled); cond == nil || cond.Reason != "InvalidSpec" {
+	if cond := condition(t, c, CondReconciled); cond == nil || cond.Reason != reasonInvalidSpec {
 		t.Errorf("unexpected condition: %+v", cond)
 	}
 }
@@ -238,7 +228,7 @@ func TestDatabaseFlavorIsImmutable(t *testing.T) {
 	}
 	reconcileOnce(t, r)
 	cond := condition(t, c, CondReconciled)
-	if cond == nil || cond.Reason != "InvalidSpec" || !strings.Contains(cond.Message, "cannot change") {
+	if cond == nil || cond.Reason != reasonInvalidSpec || !strings.Contains(cond.Message, "cannot change") {
 		t.Errorf("unexpected condition: %+v", cond)
 	}
 	if got := get(t, c, &appsv1.StatefulSet{}, "of-postgres").Spec.Template.Spec.Containers[0].Image; got != defaultPostgresImage {
@@ -251,7 +241,7 @@ func TestUpstreamFlavorRejectedOnOpenShift(t *testing.T) {
 		o.Spec.Database.Flavor = v1alpha1.DatabaseFlavorUpstream
 	}))
 	reconcileOnce(t, r)
-	if cond := condition(t, c, CondReconciled); cond == nil || cond.Reason != "InvalidSpec" {
+	if cond := condition(t, c, CondReconciled); cond == nil || cond.Reason != reasonInvalidSpec {
 		t.Errorf("unexpected condition: %+v", cond)
 	}
 	notFound(t, c, &appsv1.StatefulSet{}, "of-postgres")
@@ -265,12 +255,12 @@ func TestDatabaseStorageDriftIsReported(t *testing.T) {
 	}
 	of := get(t, c, &v1alpha1.OpenFlake{}, "of")
 	of.Spec.Database.StorageSize = resource.MustParse("20Gi")
-	of.Spec.Database.StorageClassName = ptr.To("fast")
+	of.Spec.Database.StorageClassName = new("fast")
 	if err := c.Update(context.Background(), of); err != nil {
 		t.Fatal(err)
 	}
 	reconcileOnce(t, r)
-	if cond := condition(t, c, CondDatabaseStorage); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "Immutable" {
+	if cond := condition(t, c, CondDatabaseStorage); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != reasonImmutable {
 		t.Errorf("expected Immutable: %+v", cond)
 	}
 }
@@ -287,4 +277,29 @@ func TestBackendWaitsForDatabase(t *testing.T) {
 
 func ctrlRequest() ctrl.Request {
 	return ctrl.Request{NamespacedName: types.NamespacedName{Name: "of", Namespace: "ns"}}
+}
+
+func TestAttachmentsStorageDriftIsReported(t *testing.T) {
+	r, c := newReconciler(t, false, newOF(nil))
+	reconcileOnce(t, r)
+	if cond := condition(t, c, CondAttachmentsStorage); cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Fatalf("expected InSync: %+v", cond)
+	}
+	of := get(t, c, &v1alpha1.OpenFlake{}, "of")
+	of.Spec.Attachments.StorageSize = resource.MustParse("50Gi")
+	if err := c.Update(context.Background(), of); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, r)
+	if cond := condition(t, c, CondAttachmentsStorage); cond == nil || cond.Status != metav1.ConditionFalse {
+		t.Errorf("expected Immutable: %+v", cond)
+	}
+}
+
+func TestAttachmentsStorageConditionAbsentWithExistingClaim(t *testing.T) {
+	r, c := newReconciler(t, false, newOF(func(o *v1alpha1.OpenFlake) { o.Spec.Attachments.ExistingClaim = "shared" }))
+	reconcileOnce(t, r)
+	if cond := condition(t, c, CondAttachmentsStorage); cond != nil {
+		t.Errorf("unexpected condition: %+v", cond)
+	}
 }

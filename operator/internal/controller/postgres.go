@@ -108,7 +108,7 @@ func (r *OpenFlakeReconciler) reconcilePostgres(ctx context.Context, of *v1alpha
 		// would start the other image on files it cannot adopt.
 		want := string(r.databaseFlavor(of))
 		if cur := sts.Annotations[annotationFlavor]; cur != "" && cur != want {
-			return &specError{Reason: "InvalidSpec", Message: fmt.Sprintf(
+			return &specError{Reason: reasonInvalidSpec, Message: fmt.Sprintf(
 				"spec.database.flavor cannot change from %s to %s: the existing data volume was initialised by %[1]s. "+
 					"Revert the flavor, or delete the OpenFlake and its data PVC to start over", cur, want)}
 		}

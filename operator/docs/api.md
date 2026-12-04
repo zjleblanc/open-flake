@@ -103,7 +103,7 @@ The database is a single replica with no backup or HA. The flavor is recorded on
 | `storageClassName` | string | cluster default | StorageClass of the operator-created PVC |
 | `accessMode` | PersistentVolumeAccessMode | `ReadWriteOnce` | Use `ReadWriteMany` with more than one backend replica |
 
-PVC specs are immutable: they are applied at creation and not changed afterwards.
+PVC specs are immutable: they are applied at creation and not changed afterwards. A later edit sets `AttachmentsStorageSynced=False`.
 
 ### spec.admin
 
@@ -140,6 +140,7 @@ TLS and an HTTP-to-HTTPS redirect ([ADR 0007](adr/0007-platform-agnostic-openshi
 | `FrontendReady` | The latest frontend rollout is fully available |
 | `Available` | Database, backend and frontend are all ready (reason `AllReady`). Never true while a component is scaled to `replicas: 0` |
 | `DatabaseStorageSynced` | `spec.database` storage matches the StatefulSet's volume claim template |
+| `AttachmentsStorageSynced` | The operator-created attachments PVC matches `spec.attachments` (size, class if set, access mode). Absent with `existingClaim` |
 
 ```bash
 kubectl -n <ns> wait --for=condition=Available openflake/<name> --timeout=10m

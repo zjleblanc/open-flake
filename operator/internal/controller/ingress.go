@@ -97,12 +97,12 @@ func (r *OpenFlakeReconciler) reconcileRoute(ctx context.Context, of *v1alpha1.O
 	if spec.TLSSecretName != "" {
 		// A Route cannot reference a Secret, so the material is copied in.
 		sec := &corev1.Secret{}
-		if err := r.reader().Get(ctx, client.ObjectKey{Name: spec.TLSSecretName, Namespace: of.Namespace}, sec); err != nil {
+		if err := r.Get(ctx, client.ObjectKey{Name: spec.TLSSecretName, Namespace: of.Namespace}, sec); err != nil {
 			return fmt.Errorf("spec.ingress.tlsSecretName %q: %w", spec.TLSSecretName, err)
 		}
 		crt, key := string(sec.Data[corev1.TLSCertKey]), string(sec.Data[corev1.TLSPrivateKeyKey])
 		if crt == "" || key == "" {
-			return &specError{Reason: "InvalidSpec", Message: fmt.Sprintf(
+			return &specError{Reason: reasonInvalidSpec, Message: fmt.Sprintf(
 				"Secret %s must have %s and %s keys for spec.ingress.tlsSecretName",
 				spec.TLSSecretName, corev1.TLSCertKey, corev1.TLSPrivateKeyKey)}
 		}

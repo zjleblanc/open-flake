@@ -111,12 +111,15 @@ The split between what you declare and what the operator creates:
 
 ## Security: trust boundary
 
-The manager's ClusterRole grants `get`/`list`/`watch` on Secrets cluster-wide, so whoever can run the operator can read every Secret in the cluster. The operator narrows what it does with that: its cache holds only Secrets labelled `app.kubernetes.io/managed-by=openflake-operator`, and a user Secret (the `tlsSecretName` Secret, for a Route) is read by name on demand. Kubernetes RBAC cannot select Secrets by label, so the grant itself stays broad. Treat the operator's namespace and ServiceAccount as highly privileged.
+The manager's ClusterRole grants `get`, `create`, `update` and `patch` on Secrets cluster-wide, but not `list` or `watch`: the operator reads Secrets live, by name (its own `<name>-credentials`, and the `tlsSecretName` Secret for a Route), and has no Secret informer. It cannot enumerate Secrets, but anyone who can run the operator can still read a Secret whose name they know. Treat the operator's namespace and ServiceAccount as highly privileged.
+
+Because nothing watches Secrets, deleting `<name>-credentials` is noticed on the next reconcile (any change to the `OpenFlake` or an object it owns), not immediately. The credentials are never regenerated over an existing database volume either way.
 
 ## Limitations
 
 - PostgreSQL is a single replica with no backup or HA. External PostgreSQL support is planned.
 - A `tlsSecretName` Secret for a Route is copied at reconcile time and is not watched: after rotating the certificate, touch the `OpenFlake` (for example change an annotation) to re-sync the Route.
+- Operator-created PVC specs (database and attachments) are write-once. Editing their size, class or access mode is reported through `DatabaseStorageSynced` / `AttachmentsStorageSynced` and not applied.
 
 ## Development
 

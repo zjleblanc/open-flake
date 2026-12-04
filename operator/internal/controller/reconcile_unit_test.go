@@ -192,7 +192,7 @@ func TestInvalidSpecSetsConditionAndCreatesNothing(t *testing.T) {
 	reconcileOnce(t, r)
 	got := get(t, c, &v1alpha1.OpenFlake{}, "of")
 	cond := meta.FindStatusCondition(got.Status.Conditions, CondReconciled)
-	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "InvalidSpec" {
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != reasonInvalidSpec {
 		t.Errorf("unexpected condition: %+v", cond)
 	}
 	if err := c.Get(context.Background(), types.NamespacedName{Name: "of-backend", Namespace: "ns"}, &appsv1.Deployment{}); err == nil {
@@ -202,7 +202,7 @@ func TestInvalidSpecSetsConditionAndCreatesNothing(t *testing.T) {
 
 func TestIngressVersusRoute(t *testing.T) {
 	withIngress := func(o *v1alpha1.OpenFlake) {
-		o.Spec.Ingress = &v1alpha1.IngressSpec{Host: testHost, TLSSecretName: "tls"}
+		o.Spec.Ingress = &v1alpha1.IngressSpec{Host: testHost, TLSSecretName: tlsName}
 	}
 
 	r, c := newReconciler(t, false, newOF(withIngress))
@@ -216,7 +216,7 @@ func TestIngressVersusRoute(t *testing.T) {
 	}
 
 	tlsSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: tlsName, Namespace: "ns"},
 		Data:       map[string][]byte{corev1.TLSCertKey: []byte("crt"), corev1.TLSPrivateKeyKey: []byte("key")},
 	}
 	r, c = newReconciler(t, true, newOF(withIngress), tlsSecret)
